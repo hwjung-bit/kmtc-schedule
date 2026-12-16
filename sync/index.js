@@ -653,6 +653,31 @@ async function syncSchedules(opts) {
       }
     }
 
+    // ── Step 4b: Fill sequence holes ──
+    // Discovery only walks forward from the cache, so a number that sits
+    // below it and was never stored stays missing for good. KSL kept
+    // 2608N and 2704S.. while 2609 and 2701..2703 (all live on the
+    // gateway) never arrived: four months blank around the new year.
+    // Probe only the holes, so a vessel with an unbroken run costs nothing.
+    let gapVoys = 0;
+    if (opts.siblings) {
+      for (const sq of sequenceHoles([...futureVoys])) {
+        for (const dir of ALL_DIRS) {
+          const voy = sq + dir;
+          const res = await kmtcFetch(vc, voy);
+          if (!res.ok || !res.rows.length) continue;
+          const rows = normalizePortCalls(vc, voy, dir, res.rows)
+            .filter(r => !existingKeys.has(keyOf(r)));
+          if (!rows.length || startsBeyond(rows)) continue;
+          await sbPost('schedules', rows);
+          rows.forEach(r => existingKeys.add(keyOf(r)));
+          gapVoys++;
+          console.log(`${vc}/${voy}: sequence hole filled` +
+            ` (${rows.length} rows)`);
+        }
+      }
+    }
+
     // ── Step 5: Drop voyages entirely beyond the purge horizon ──
     // Stale proformas from the old full fetch, or a withdrawn service
     // whose numbers the gateway still answers for.
@@ -688,6 +713,7 @@ async function syncSchedules(opts) {
       (skippedVoys ? `, ${skippedVoys} skipped (API)` : '') +
       (purgedVoys ? `, ${purgedVoys} ghost purged` : '') +
       (siblingVoys ? `, ${siblingVoys} sibling dir added` : '') +
+      (gapVoys ? `, ${gapVoys} hole voys filled` : '') +
       (farPurged ? `, ${farPurged} beyond horizon dropped` : ''));
 
     await sleep(300);
@@ -776,6 +802,41 @@ async function horizonIsShort(vesselCode, horizonStr) {
   return last.slice(0, 10) < slack;
 }
 
+/**
+ * Sequence numbers ("2609", "2701") missing from a vessel's active voyages.
+ * Inside one year: every number between the lowest and highest stored.
+ * Across a year change: the old year's next number and the new year's
+ * numbers below its lowest stored one. Directions are ignored — a stored
+ * 2704S counts the whole 2704.
+ */
+function sequenceHoles(voyages) {
+  const byPrefix = {};
+  for (const v of voyages) {
+    const m = /^(\d{2})(\d{2})/.exec(String(v || ''));
+    if (!m) continue;
+    (byPrefix[m[1]] = byPrefix[m[1]] || new Set()).add(Number(m[2]));
+  }
+  const two = n => String(n).padStart(2, '0');
+  const prefixes = Object.keys(byPrefix).sort();
+  const holes = [];
+  prefixes.forEach((p, i) => {
+    const seqs = [...byPrefix[p]];
+    const lo = Math.min(...seqs), hi = Math.max(...seqs);
+    // Only the first prefix's lower bound is real; a later year
+    // starts at 01.
+    const from = i === 0 ? lo : 1;
+    for (let n = from; n < hi; n++) {
+      if (!byPrefix[p].has(n)) holes.push(p + two(n));
+    }
+    if (i < prefixes.length - 1) {
+      // One number only: every vessel crossing the year pays this
+      // daily, and the daily sweep is already close to its timeout.
+      holes.push(p + two(hi + 1));
+    }
+  });
+  return holes;
+}
+
 async function lowerVoyageCache(vesselCode, prefix, cachedSeq) {
   const { data } = await sb
     .from('schedules')
@@ -838,7 +899,8 @@ async function main() {
     // roughly three times faster since the probe cleanup, so the whole
     // horizon now fits in the daily run.
     await syncSchedules({
-      discover: true, siblings: true, aheadDays: HORIZON_DAYS });
+      discover: true, siblings: true, aheadDays: HORIZON_DAYS,
+      vessels: vesselCode });
     await syncRoutes(sb, {});
   } else if (mode === 'wide') {
     // Midday and evening, while KMTC is revising: the near window only,
