@@ -161,9 +161,32 @@ function fmtDate(d, t) {
   return s + 'T00:00:00+09:00';
 }
 
+// Dry dock voyages (ICC route DDR) arrive with direction 'D'. KMTC often
+// leaves the yard call's departure as a short placeholder and keeps the
+// real dock end only in longTermDeparture (proforma). Use it for the
+// voyage's last call when that call is short and the proforma is later.
+const DOCK_PLACEHOLDER_DAYS = 20;
+
+function dockEndFix(rows, raw) {
+  if (!rows.length || rows[0].direction !== 'D') return rows;
+  let last = 0;
+  rows.forEach((r, i) => {
+    if (r.eta && (!rows[last].eta || r.eta > rows[last].eta)) last = i;
+  });
+  const r = rows[last];
+  const lt = raw[last].longTermDeparture || {};
+  const pro = fmtDate(lt.proformaDate, lt.proformaTime);
+  const start = new Date(r.etb || r.eta);
+  const end = new Date(r.etd);
+  if (!pro || isNaN(start) || isNaN(end)) return rows;
+  const stay = (end - start) / 86400000;
+  if (stay < DOCK_PLACEHOLDER_DAYS && new Date(pro) > end) r.etd = pro;
+  return rows;
+}
+
 function normalizePortCalls(vesselCode, voyageNo,
   dir, raw) {
-  return raw.map(p => {
+  return dockEndFix(raw.map(p => {
     const arr = p.arrival || {};
     const dep = p.departure || {};
     const bth = p.berthing || {};
@@ -184,7 +207,7 @@ function normalizePortCalls(vesselCode, voyageNo,
       departure_status: dep.departureStatusCode || '',
       skip: p.skipYn === 'Y'
     };
-  });
+  }), raw);
 }
 
 // ── Supabase Helpers ────────────────────────────────────────────────────────
