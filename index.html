@@ -172,6 +172,13 @@ input[type=date]{color-scheme:light}
 .port-info{flex:1;display:flex;align-items:center;
   justify-content:space-between;gap:10px}
 .port-name{font-size:13px;color:var(--ink2)}
+[data-port-tip]{cursor:help}
+#port-tip{position:fixed;z-index:9999;display:none;
+  pointer-events:none;max-width:calc(100vw - 16px);
+  padding:6px 10px;border-radius:8px;
+  background:#1f2a3d;color:#fff;
+  font-size:12px;font-weight:600;line-height:1.4;
+  box-shadow:0 4px 14px rgba(0,0,0,.25)}
 .port-times{display:flex;gap:10px;flex:0 0 auto}
 .port-time{width:68px;text-align:right;
   font-family:'Inter';font-size:11px;color:var(--ink3)}
@@ -451,6 +458,200 @@ const PORT_CONSOLIDATE = {
   // Chennai / Madras
   'MADRAS':'MAA',
 };
+
+// Port code -> [country, Korean name, English name, region]
+// Shown as a tooltip on hover (desktop) or tap (mobile).
+const PORT_INFO = {
+  // 한국
+  PUS:['한국','부산','Busan','한국'],
+  PNC:['한국','부산신항','Busan New Port','한국'],
+  USN:['한국','울산','Ulsan','한국'],
+  KAN:['한국','광양','Gwangyang','한국'],
+  INC:['한국','인천','Incheon','한국'],
+  PTK:['한국','평택','Pyeongtaek','한국'],
+  KPO:['한국','포항','Pohang','한국'],
+  DSN:['한국','대산','Daesan','한국'],
+  // 중국
+  SHA:['중국','상하이','Shanghai','중국'],
+  NBO:['중국','닝보','Ningbo','중국'],
+  ZOS:['중국','저우산','Zhoushan','중국'],
+  TAO:['중국','칭다오','Qingdao','중국'],
+  XGG:['중국','톈진(신강)','Tianjin Xingang','중국'],
+  DLC:['중국','다롄','Dalian','중국'],
+  LYG:['중국','롄윈강','Lianyungang','중국'],
+  WEI:['중국','웨이하이','Weihai','중국'],
+  DPE:['중국','다펑','Dafeng','중국'],
+  SHK:['중국','선전 서커우','Shekou','중국'],
+  DCB:['중국','선전 다찬베이','Da Chan Bay','중국'],
+  NNS:['중국','광저우 난사','Nansha','중국'],
+  XMN:['중국','샤먼','Xiamen','중국'],
+  FQG:['중국','푸칭','Fuqing','중국'],
+  SWA:['중국','산터우','Shantou','중국'],
+  // 홍콩
+  HKG:['홍콩','홍콩','Hong Kong','중국'],
+  // 대만
+  KEL:['대만','지룽','Keelung','동아시아'],
+  TXG:['대만','타이중','Taichung','동아시아'],
+  KHH:['대만','가오슝','Kaohsiung','동아시아'],
+  // 일본
+  TYO:['일본','도쿄','Tokyo','일본'],
+  YOK:['일본','요코하마','Yokohama','일본'],
+  KWS:['일본','가와사키','Kawasaki','일본'],
+  CHB:['일본','지바','Chiba','일본'],
+  NGO:['일본','나고야','Nagoya','일본'],
+  YKK:['일본','욧카이치','Yokkaichi','일본'],
+  THS:['일본','도요하시','Toyohashi','일본'],
+  SMZ:['일본','시미즈','Shimizu','일본'],
+  OSA:['일본','오사카','Osaka','일본'],
+  UKB:['일본','고베','Kobe','일본'],
+  HKT:['일본','하카타(후쿠오카)','Hakata','일본'],
+  MOJ:['일본','모지(기타큐슈)','Moji','일본'],
+  IMI:['일본','이마리','Imari','일본'],
+  OIT:['일본','오이타','Oita','일본'],
+  SBS:['일본','시부시','Shibushi','일본'],
+  SEN:['일본','사쓰마센다이','Satsumasendai','일본'],
+  HIJ:['일본','히로시마','Hiroshima','일본'],
+  FKY:['일본','후쿠야마','Fukuyama','일본'],
+  IWK:['일본','이와쿠니','Iwakuni','일본'],
+  TKY:['일본','도쿠야마','Tokuyama','일본'],
+  MIZ:['일본','미즈시마','Mizushima','일본'],
+  SMN:['일본','사카이미나토','Sakaiminato','일본'],
+  IMB:['일본','이마바리','Imabari','일본'],
+  IYM:['일본','이요미시마','Iyomishima','일본'],
+  MYJ:['일본','마쓰야마','Matsuyama','일본'],
+  TAK:['일본','다카마쓰','Takamatsu','일본'],
+  TKS:['일본','도쿠시마','Tokushima','일본'],
+  MAI:['일본','마이즈루','Maizuru','일본'],
+  TRG:['일본','쓰루가','Tsuruga','일본'],
+  KNZ:['일본','가나자와','Kanazawa','일본'],
+  TOS:['일본','도야마신항','Toyamashinko','일본'],
+  NAO:['일본','나오에쓰','Naoetsu','일본'],
+  KIJ:['일본','니가타','Niigata','일본'],
+  SKT:['일본','사카타','Sakata','일본'],
+  AXT:['일본','아키타','Akita','일본'],
+  HHE:['일본','하치노헤','Hachinohe','일본'],
+  KIS:['일본','가마이시','Kamaishi','일본'],
+  SDJ:['일본','센다이','Sendai','일본'],
+  ONA:['일본','오나하마','Onahama','일본'],
+  HTA:['일본','히타치나카','Hitachinaka','일본'],
+  TMK:['일본','도마코마이','Tomakomai','일본'],
+  ISI:['일본','이시카리','Ishikari','일본'],
+  KUH:['일본','구시로','Kushiro','일본'],
+  // 베트남
+  SGN:['베트남','호치민','Ho Chi Minh','동남아'],
+  CMP:['베트남','까이멥(붕따우)','Cai Mep','동남아'],
+  HPH:['베트남','하이퐁','Hai Phong','동남아'],
+  // 태국
+  BKK:['태국','방콕','Bangkok','동남아'],
+  LCH:['태국','램차방','Laem Chabang','동남아'],
+  // 말레이시아
+  PKG:['말레이시아','포트클랑 북항','Port Klang Northport','동남아'],
+  PKW:['말레이시아','포트클랑 서항','Port Klang Westport','동남아'],
+  PEN:['말레이시아','페낭','Penang','동남아'],
+  PGU:['말레이시아','파시르구당','Pasir Gudang','동남아'],
+  // 싱가포르
+  SIN:['싱가포르','싱가포르','Singapore','동남아'],
+  // 인도네시아
+  JKT:['인도네시아','자카르타','Jakarta','동남아'],
+  SUB:['인도네시아','수라바야','Surabaya','동남아'],
+  // 필리핀
+  MNL:['필리핀','마닐라 남항','Manila South Harbour','동남아'],
+  MIP:['필리핀','마닐라 MICT','Manila Intl Terminal','동남아'],
+  // 인도
+  MAA:['인도','첸나이','Chennai','서남아'],
+  KTP:['인도','카투팔리','Kattupalli','서남아'],
+  TUT:['인도','투티코린','Tuticorin','서남아'],
+  VTZ:['인도','비샤카파트남','Visakhapatnam','서남아'],
+  NSA:['인도','나바셰바(뭄바이)','Nhava Sheva','서남아'],
+  MUN:['인도','문드라','Mundra','서남아'],
+  HZR:['인도','하지라','Hazira','서남아'],
+  // 스리랑카
+  CMB:['스리랑카','콜롬보','Colombo','서남아'],
+  // 파키스탄
+  KHI:['파키스탄','카라치','Karachi','서남아'],
+  // UAE
+  JEA:['UAE','제벨알리(두바이)','Jebel Ali','중동'],
+  KLF:['UAE','코르파칸','Khor Fakkan','중동'],
+  // 오만
+  SOH:['오만','소하르','Sohar','중동'],
+  // 사우디
+  DMM:['사우디','담맘','Dammam','중동'],
+  // 카타르
+  HMA:['카타르','하마드','Hamad','중동'],
+  // 바레인
+  KSP:['바레인','칼리파빈살만','Khalifa Bin Salman','중동'],
+  // 케냐
+  MBA:['케냐','몸바사','Mombasa','동아프리카'],
+  // 탄자니아
+  DAR:['탄자니아','다르에스살람','Dar es Salaam','동아프리카'],
+  // 미국
+  LGB:['미국','롱비치','Long Beach','북미'],
+  // 멕시코
+  ZLO:['멕시코','만사니요','Manzanillo','중미'],
+};
+
+// Tooltip text; unknown codes fall back to the raw API port name
+function portTip(code, portName) {
+  const p = PORT_INFO[code];
+  if (p) {
+    return p[0] + (p[1] === p[0] ? '' : ' ' + p[1])
+      + ' (' + p[2] + ')'
+      + (p[3] === p[0] ? '' : ' · ' + p[3]);
+  }
+  return portName && portName !== code ? portName : '';
+}
+
+// Attributes that make an element show the port tooltip
+function portTipAttrs(code, portName) {
+  const tip = portTip(code, portName);
+  return tip ? {'data-port-tip': tip} : {};
+}
+
+// One shared bubble, delegated from document so re-renders are safe
+(function initPortTip() {
+  let bubble = null, timer = null, target = null;
+  const find = e => e.target && e.target.closest
+    ? e.target.closest('[data-port-tip]') : null;
+  function hide() {
+    clearTimeout(timer);
+    target = null;
+    if (bubble) bubble.style.display = 'none';
+  }
+  function show(el) {
+    if (!bubble) {
+      bubble = h('div', {id: 'port-tip'});
+      document.body.appendChild(bubble);
+    }
+    clearTimeout(timer);
+    target = el;
+    bubble.textContent = el.getAttribute('data-port-tip');
+    bubble.style.display = 'block';
+    const r = el.getBoundingClientRect();
+    const w = bubble.offsetWidth, ht = bubble.offsetHeight;
+    const maxLeft = window.innerWidth - w - 8;
+    bubble.style.left = Math.max(8,
+      Math.min(r.left + r.width / 2 - w / 2, maxLeft)) + 'px';
+    bubble.style.top = (r.top - ht - 6 > 8
+      ? r.top - ht - 6 : r.bottom + 6) + 'px';
+  }
+  document.addEventListener('pointerover', e => {
+    if (e.pointerType !== 'mouse') return;
+    const el = find(e);
+    if (el) show(el); else if (target) hide();
+  });
+  document.addEventListener('click', e => {
+    const el = find(e);
+    if (!el) { hide(); return; }
+    // Wait for the click's own re-render before showing
+    setTimeout(() => {
+      if (!el.isConnected) { hide(); return; }
+      show(el);
+      timer = setTimeout(hide, 3000);
+    }, 0);
+  }, true);
+  document.addEventListener('scroll', hide, true);
+  document.documentElement.addEventListener('mouseleave', hide);
+})();
 
 // Korean search → port_code mapping
 const SEARCH_ALIAS = {
@@ -2181,9 +2382,11 @@ function renderOverviewBody() {
     );
 
     // Route
+    const portEl = p => h('span', portTipAttrs(p), p);
     const routeText = pos.from && pos.to
-      ? pos.from + '→' + pos.to
-      : pos.from || pos.to || '-';
+      ? [portEl(pos.from), '→', portEl(pos.to)]
+      : pos.from || pos.to
+        ? portEl(pos.from || pos.to) : '-';
     row.appendChild(
       h('span', {style:{
         flex:'1',fontSize:'12px',fontWeight:'600',
@@ -2532,7 +2735,9 @@ function renderScheduleBody() {
                   h('span', {style:{fontFamily:'Inter',
                     fontWeight:'800',fontSize:'14px',
                     color:'var(--ink)'}}, c.vessel_code),
-                  h('span', {style:{fontSize:'12px',
+                  h('span', {...portTipAttrs(
+                    c.port_code, c.port_name),
+                    style:{fontSize:'12px',
                     color: isSkip ? '#c0392b' : 'var(--ink2)',
                     fontWeight:'600',
                     textDecoration: isSkip ? 'line-through' : 'none'}},
@@ -2762,12 +2967,11 @@ function renderShipCard(ship) {
     }
   } else if (portInfo.from && portInfo.to) {
     const routeSpan = h('span', {
-      className: 'ship-route',
-      title: portInfo.from + ' \u2192 ' + portInfo.to
+      className: 'ship-route'
     }, [
-      portInfo.from,
+      h('span', portTipAttrs(portInfo.from), portInfo.from),
       h('span', {style:{color: color}}, '\u2192'),
-      portInfo.to
+      h('span', portTipAttrs(portInfo.to), portInfo.to)
     ]);
     routeDiv.appendChild(routeSpan);
     if (portInfo.eta) {
@@ -3121,6 +3325,7 @@ function renderShipExpand(ship, schedule, color) {
         ? call.terminal.split(' ')[0] : '';
       info.appendChild(
         h('span', {className: 'port-name',
+          ...portTipAttrs(call.port_code, call.port_name),
           style: {
             fontWeight: (isCurrent || isBerthed) ? '800' : '500',
             color: isSkip ? '#c0392b'
@@ -4125,7 +4330,9 @@ function renderCombinedSearch(body) {
             h('span', {style:{fontFamily:'Inter',
               fontWeight:'800',fontSize:'15px',
               color:'var(--ink)'}}, c.vessel_code),
-            h('span', {style:{fontSize:'11px',
+            h('span', {...portTipAttrs(
+              c.port_code, c.port_name),
+              style:{fontSize:'11px',
               color: isSkip ? '#c0392b' : 'var(--ink3)',
               textDecoration: isSkip ? 'line-through' : 'none'}},
               portShort(c.port_name, c.port_code)),
