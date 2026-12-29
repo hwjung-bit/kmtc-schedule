@@ -2486,7 +2486,7 @@ function koreaChip(c, left, right) {
     color: berthed ? '#fff' : color,
     opacity: skip ? '0.45' : '1',
     textDecoration: skip ? 'line-through' : 'none'
-  }}, [h('span', null, c.code), h('span', null, `(${c.port})`)]);
+  }}, [h('span', null, c.code), h('span', null, `(${c.twoDocks ? dock : c.port})`)]);
   if (left) Object.assign(el.style,
     {borderLeft:'none', borderTopLeftRadius:'0', borderBottomLeftRadius:'0'});
   if (right) Object.assign(el.style,
@@ -2591,6 +2591,12 @@ function renderKoreaTab(container) {
   const to = new Date(from.getFullYear(), from.getMonth(),
     from.getDate() + KR_CAL_DAYS);
   const all = koreaCalls(b, from, to);
+  // Two terminals in one port stay look like a duplicate: name the terminal
+  const dockOf = c => koreaDock(c.dock, c.berth)[0];
+  all.forEach(c => {
+    c.twoDocks = all.some(o => o.code === c.code && o.port === c.port
+      && dockOf(o) !== dockOf(c) && Math.abs(o.in - c.in) < 3 * 86400000);
+  });
   const fleet = state.koreaFleet || '전체';
   const calls = all.filter(c => fleet === '전체'
     || koreaFleetOf(c.code) === fleet);
