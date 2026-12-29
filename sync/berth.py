@@ -455,7 +455,7 @@ SITES = [
     ('포항', '영일신항 KPOL', kpol)]
 # BNCT's own site is left out on purpose: its robots.txt disallows automated
 # access. BNCT and BCT are covered by entry_reports().
-MISSING = '없음 (BNCT·BCT는 입항신고 기준, ETB 없음)'
+MISSING = '없음 (BNCT·BCT는 입항신고 기준, 입항 전에는 ETB 없음)'
 
 
 def norm(s):
@@ -485,12 +485,13 @@ def app_calls():
     return rows
 
 
-def collect():
+def collect(skip=()):
     ships = {norm(s['name']): s['code'] for s in db('ships',
                                                     select='code,name')}
     with cf.ThreadPoolExecutor(8) as ex:
         plan = ex.submit(app_calls)
-        jobs = [(p, t, ex.submit(f)) for p, t, f in SITES + report_sites()]
+        jobs = [(p, t, ex.submit(f)) for p, t, f in SITES + report_sites()
+                if t not in skip]
     plan, calls, status, seen = plan.result(), [], [], set()
     for port, term, job in jobs:
         try:
@@ -606,7 +607,10 @@ def payload(calls, status, old):
     rows = [dict(code=c['code'], port=c['port'], term=c['term'],
                  dock=c.get('dock') or c['term'], berth=c['berth'],
                  eta=iso(c.get('eta')),
-                 etb=None if c.get('report') else iso(c['etb']),
+                 # Once a ship is in, its reported entry is the berthing time
+                 # (checked on 40 calls: 90% within 1 h, all within 2 h)
+                 etb=iso(c['etb']) if not c.get('report') or c['b_act']
+                 else None,
                  etd=iso(c['etd']), state=state(c))
             for c in calls]
 
@@ -631,9 +635,13 @@ def payload(calls, status, old):
     return dict(at=at, terminals=terms, rows=rows)
 
 
+# Refuses connections from the GitHub server; port-entry reports cover it
+SERVER_SKIP = ('정일 JUCT',)
+
+
 def publish():
     set_now()
-    calls, status, _ = collect()
+    calls, status, _ = collect(SERVER_SKIP)
     if all(err for _, _, err in status):
         raise RuntimeError('every terminal failed')
     old = db('config', select='value', key='eq.berth_kr')

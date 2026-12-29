@@ -2361,7 +2361,15 @@ function koreaCalls(b, from, to) {
     const hit = [...free].filter(l => l.code === p.code
       && l.port === p.port && Math.abs(l.in - p.in) <= 4 * DAY)
       .sort((x, y) => Math.abs(x.in - p.in) - Math.abs(y.in - p.in))[0];
-    if (hit) free.delete(hit);
+    if (hit) {
+      free.delete(hit);
+      // Not berthed yet and no terminal time: show the ICC estimate
+      if (!hit.etb && !/박지/.test(hit.berth) && p.etb >= hit.eta) {
+        hit.etb = hit.in = p.etb;
+        hit.etbPlan = true;
+        if (!hit.out || hit.out <= p.etb) hit.out = p.out;
+      }
+    }
     return !hit;
   });
   return [...live, ...extra]
@@ -2377,7 +2385,7 @@ function koreaChip(c) {
   const skip = c.state.startsWith('기항 취소');
   const [dock, berth] = koreaDock(c.dock, c.berth);
   const tip = [
-    `ETA ${fmtDay(c.eta)}`, `ETB ${fmtDay(c.etb)}`,
+    `ETA ${fmtDay(c.eta)}`, `ETB ${fmtDay(c.etb)}${c.etbPlan ? ' (예상)' : ''}`,
     `ETD ${fmtDay(c.out)}`, `부두 ${dock}`,
     `선석 ${berth}`
   ].join('\n');
@@ -2440,7 +2448,7 @@ function renderKoreaTab(container) {
   const stale = b && Date.now() - parseDate(b.at) > 40 * 60000;
   container.appendChild(h('div', {className:'tab-header'}, [
     h('div', {style:{fontWeight:'800',fontSize:'18px'}},
-      '실시간 국내 입항 예정 (최근 20일)'),
+      '실시간 국내 입항 예정 (앞으로 20일)'),
     h('div', {style:{marginTop:'4px',fontSize:'11.5px',
       color: stale ? '#ffb4a8' : '#a9c8ee'}},
       (b ? '마지막 업데이트 ' + fmtShort(parseDate(b.at))
