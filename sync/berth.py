@@ -13,10 +13,12 @@ import os
 import re
 import ssl
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse as up
 import urllib.request as ur
+import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -32,7 +34,9 @@ XHR = {'X-Requested-With': 'XMLHttpRequest'}
 KR_PORTS = {
     '부산': 'PUS PNC HBGT HBCT DGT BPT BPTS BNCT HJNC HPNT'.split(),
     '인천': ['INC'], '광양': ['KAN'], '울산': ['USN', 'UNCT'],
-    '포항': ['KPO']}
+    '포항': ['KPO'], '평택': ['PTK'], '대산': ['DSN']}
+REPORT_PORTS = {'부산': '020', '인천': '030', '광양': '622', '울산': '820',
+                '포항': '700', '평택': '031', '대산': '300'}
 
 
 def set_now():
@@ -305,6 +309,122 @@ def kpol():
     return [call(r['n'], r['b'], r['i'], r['o'], r['v']) for r in rs]
 
 
+# Port-entry reports from the public data portal (data.go.kr 15006353) cover
+# every Korean port, BNCT and BCT included. They give port entry (ETA) and
+# departure but no berthing time, and plans can be a day or more off, so ETB
+# and ETD come from the terminal's own page whenever it lists the call.
+REPORT_URL = 'https://apis.data.go.kr/1192000/VsslEtrynd5/Info5'
+KEY_FILE = Path(__file__).with_name('datago_key.txt')
+KO_NAMES = {
+    '아카시아': 'ACACIA', '클로버': 'CLOVER', '달리아': 'DAHLIA',
+    '데이지': 'DAISY', '로즈': 'ROSE', '콜롬보': 'COLOMBO',
+    '첸나이': 'CHENNAI', '두바이': 'DUBAI', '델리': 'DELHI', '도하': 'DOHA',
+    '달리안': 'DALIAN', '다롄': 'DALIAN', '대련': 'DALIAN',
+    '호치민': 'HOCHIMINH', '제벨알리': 'JEBEL ALI', '자카르타': 'JAKARTA',
+    '키룽': 'KEELUNG', '지룽': 'KEELUNG', '롱비치': 'LONG BEACH',
+    '뭄바이': 'MUMBAI', '마닐라': 'MANILA', '문드라': 'MUNDRA',
+    '닝보': 'NINGBO', '나바쉐바': 'NHAVA SHEVA', '나바셰바': 'NHAVA SHEVA',
+    '부산': 'PUSAN', '칭다오': 'QINGDAO', '청도': 'QINGDAO',
+    '싱가포르': 'SINGAPORE', '싱가폴': 'SINGAPORE', '상하이': 'SHANGHAI',
+    '상해': 'SHANGHAI', '서울': 'SEOUL', '선전': 'SHENZHEN',
+    '센젠': 'SHENZHEN', '심천': 'SHENZHEN', '톈진': 'TIANJIN',
+    '텐진': 'TIANJIN', '천진': 'TIANJIN', '울산': 'ULSAN',
+    '요코하마': 'YOKOHAMA'}
+
+
+def report_key():
+    key = os.environ.get('DATAGO_KEY') or (
+        KEY_FILE.read_text(encoding='utf-8-sig') if KEY_FILE.exists() else '')
+    return up.unquote(key.strip())
+
+
+def latin(name):
+    """Korean-flag ships are often reported under a Korean spelling."""
+    s = re.sub(r'\s', '', name)
+    m = re.match(r'(케이\S{1,3}씨|써니|서니)(.+)', s)
+    if not m:
+        return 'WECAN' if s == '위캔' else name
+    brand = 'KMTC ' if m[1].startswith('케이') else 'SUNNY '
+    return brand + KO_NAMES[m[2]] if m[2] in KO_NAMES else name
+
+
+def split_berth(code, text):
+    """'신항 5부두 4선석' -> ('신항 5부두(BNCT)', '4선석')"""
+    m = re.match(r'(.*?)\s*(\S*선석|\S*박지|\d+)(?:\(.*\))?$', text.strip())
+    dock, berth = (m[1], m[2]) if m and m[1] else (text.strip(), '')
+    return dock + {'MS5': '(BNCT)', 'MS6': '(BCT)'}.get(code, ''), berth
+
+
+def entry_reports(port):
+    out = []
+    for page_no in range(1, 31):
+        text = Web().get(REPORT_URL + '?' + up.urlencode(dict(
+            serviceKey=report_key(), pageNo=page_no, numOfRows=50,
+            prtAgCd=REPORT_PORTS[port], deGb='I',
+            sde=f'{NOW - timedelta(days=4):%Y%m%d}', ede=f'{D2:%Y%m%d}')))
+        root = ET.fromstring(text)
+        items = [i for i in root.iter('item')
+                 if i.find('vsslNm') is not None]
+        if page_no == 1 and not items:
+            raise ValueError('입항신고 자료 없음')
+        for i in items:
+            legs = {d.findtext('etryndNm'): d for d in i.iter()
+                    if d.find('etryndNm') is not None}
+            a, d = legs.get('입항'), legs.get('출항')
+            if a is None:
+                continue
+            get = lambda e, k: (e.findtext(k) or '') if e is not None else ''
+            leg = a
+            # Waiting at anchorage first: show the berth it leaves from
+            if get(a, 'laidupFcltyCd').startswith('W') and \
+                    get(d, 'laidupFcltyCd').startswith('M'):
+                leg = d
+            dock, berth = split_berth(get(leg, 'laidupFcltyCd'),
+                                      get(leg, 'laidupFcltyNm'))
+            c = call(latin(i.findtext('vsslNm')), berth,
+                     get(a, 'etryptDt').replace('T', ' '),
+                     get(d, 'tkoffDt').replace('T', ' '),
+                     b_act=get(a, 'reqstSeNm') == '최종' and leg is a
+                     and get(a, 'laidupFcltyCd').startswith('M'),
+                     d_act=get(d, 'reqstSeNm') == '최종')
+            c.update(eta=c['etb'], dock=dock, report=True)
+            out.append(c)
+        if len(items) < 50:
+            return out
+    raise ValueError('입항신고 자료가 예상보다 많음')
+
+
+def report_sites():
+    if not report_key():
+        return []
+    return [(p, f'입항신고 {p}', lambda p=p: entry_reports(p))
+            for p in REPORT_PORTS]
+
+
+def merge_reports(calls):
+    """Give terminal calls their reported ETA; keep reports nobody lists."""
+    live = [c for c in calls if not c.get('report')]
+    reps = [c for c in calls if c.get('report')]
+    pairs = sorted(((abs(c['etb'] - r['eta']), i, j)
+                    for i, c in enumerate(live) for j, r in enumerate(reps)
+                    if (c['code'], c['port']) == (r['code'], r['port'])
+                    and timedelta(days=-3) <= c['etb'] - r['eta']
+                    <= timedelta(days=4)), key=lambda x: x[0])
+    used = set()
+    for _, i, j in pairs:
+        c, r = live[i], reps[j]
+        # A second terminal within the same port stay shares its ETA
+        same_stay = r['etd'] and r['eta'] <= c['etb'] <= r['etd']
+        if c.get('paired') or (j in used and not same_stay):
+            continue
+        used.add(j)
+        # A reported plan later than the berthing time is out of date
+        c['eta'] = r['eta'] if r['eta'] <= c['etb'] else None
+        c['paired'] = True
+        c['berth'] = c['berth'] or r['berth']
+    return live + [r for j, r in enumerate(reps) if j not in used]
+
+
 SITES = [
     ('부산', '신감만 HBCT', hbct), ('부산', '신선대·감만 BPT', bpt),
     ('부산', '신항 DGT', dgt), ('부산', '신항 HJNC', hjnc),
@@ -318,8 +438,9 @@ SITES = [
     ('인천', '선광 SNCT', snct), ('광양', 'KIT', kit),
     ('광양', 'GWCT', gwct), ('울산', 'UNCT', unct), ('울산', '정일 JUCT', juct),
     ('포항', '영일신항 KPOL', kpol)]
-# BNCT is left out on purpose: its robots.txt disallows automated access
-MISSING = '부산 BCT·BNCT'
+# BNCT's own site is left out on purpose: its robots.txt disallows automated
+# access. BNCT and BCT are covered by entry_reports().
+MISSING = '없음 (BNCT·BCT는 입항신고 기준, ETB 없음)'
 
 
 def norm(s):
@@ -354,7 +475,7 @@ def collect():
                                                     select='code,name')}
     with cf.ThreadPoolExecutor(8) as ex:
         plan = ex.submit(app_calls)
-        jobs = [(p, t, ex.submit(f)) for p, t, f in SITES]
+        jobs = [(p, t, ex.submit(f)) for p, t, f in SITES + report_sites()]
     plan, calls, status, seen = plan.result(), [], [], set()
     for port, term, job in jobs:
         try:
@@ -373,6 +494,7 @@ def collect():
                 continue
             c.update(code=code, port=port, term=term)
             calls.append(c)
+    calls = merge_reports(calls)
     # Pair each terminal call with one app call, closest first, so two
     # calls at the same port never share a single app entry.
     pairs = sorted(
@@ -461,17 +583,36 @@ def iso(t):
 
 
 def payload(calls, status, old):
-    """App feed. A terminal that failed keeps its last good rows and time."""
+    """App feed. A source that failed keeps its last good rows and time."""
     at = iso(NOW)
     was = {t['name']: t for t in old.get('terminals', [])}
     terms = [dict(name=t, at=was.get(t, {}).get('at') if err else at,
                   ok=not err) for t, _, err in status]
     rows = [dict(code=c['code'], port=c['port'], term=c['term'],
-                 berth=c['berth'], etb=iso(c['etb']), etd=iso(c['etd']),
-                 state=state(c))
+                 dock=c.get('dock') or c['term'], berth=c['berth'],
+                 eta=iso(c.get('eta')),
+                 etb=None if c.get('report') else iso(c['etb']),
+                 etd=iso(c['etd']), state=state(c))
             for c in calls]
+
+    def same(a, b):
+        ta, tb = (datetime.fromisoformat(x['etb'] or x['eta'])
+                  for x in (a, b))
+        return (a['code'], a['port']) == (b['code'], b['port']) \
+            and abs(ta - tb) <= timedelta(days=3)
+
     failed = {t for t, _, err in status if err}
-    rows += [r for r in old.get('rows', []) if r['term'] in failed]
+    for r in old.get('rows', []):
+        if r['term'] not in failed:
+            continue
+        twin = next((x for x in rows if same(x, r)
+                     and not (x['etb'] and r['etb'])), None)
+        if twin and not twin['etb'] and r['etb']:
+            rows.remove(twin)
+            r = {**r, 'eta': twin['eta']}
+        elif twin:
+            continue
+        rows.append(r)
     return dict(at=at, terminals=terms, rows=rows)
 
 
@@ -483,11 +624,13 @@ def publish():
     old = db('config', select='value', key='eq.berth_kr')
     data = payload(calls, status, json.loads(old[0]['value'])
                    if old else {})
-    key = os.environ['SUPABASE_KEY']
+    key = os.environ['SUPABASE_KEY'].strip()
     Web().get(DB + 'config?on_conflict=key', json.dumps(
         [dict(key='berth_kr', value=json.dumps(data, ensure_ascii=False))]
     ).encode(), {'apikey': key, 'Authorization': 'Bearer ' + key,
                  'Content-Type': 'application/json',
+                 # Supabase rejects secret keys sent with a browser agent
+                 'User-Agent': 'kmtc-berth-sync',
                  'Prefer': 'resolution=merge-duplicates'})
     print(data['at'], len(data['rows']), 'calls; failed:',
           [f'{t}: {e}' for t, _, e in status if e])
@@ -500,7 +643,8 @@ def publish_loop(minutes):
         try:
             publish()
         except Exception as e:
-            print('publish failed:', repr(e)[:200])
+            body = e.read()[:300] if hasattr(e, 'read') else ''
+            print('publish failed:', repr(e)[:200], body)
         sys.stdout.flush()
         time.sleep(max(30, 600 - (time.time() - began)))
 

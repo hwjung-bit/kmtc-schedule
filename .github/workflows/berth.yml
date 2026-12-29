@@ -23,4 +23,5 @@ jobs:
       - name: Publish berth times
         env:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          DATAGO_KEY: ${{ secrets.DATAGO_KEY }}
         run: python sync/berth.py --publish
