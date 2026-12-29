@@ -1421,10 +1421,10 @@ document.addEventListener('visibilitychange', () => {
   if (state.loggedIn && !document.hidden) refreshSchedules();
 });
 
-// The near sweep stamps last_update every 15 minutes
+// The near sweep stamps last_update every hour
 function syncDelayed() {
   const t = parseDate(state.lastUpdate);
-  return !!t && !isNaN(t) && Date.now() - t > 60 * 60000;
+  return !!t && !isNaN(t) && Date.now() - t > 120 * 60000;
 }
 function updateLabel() {
   return fmtShort(parseDate(state.lastUpdate)) + ' 업데이트'
@@ -2678,7 +2678,7 @@ function renderKoreaTab(container) {
       color: stale ? '#ffb4a8' : '#a9c8ee'}},
       (b ? '마지막 업데이트 ' + fmtShort(parseDate(b.at))
         + (stale ? ' (갱신 지연)' : '') : '아직 자료 없음')
-        + ' · 10분마다 자동 갱신')
+        + ' · 터미널 10분, 입항신고 1시간마다 갱신')
   ]));
   const body = h('div', {style:{padding:'10px 8px 20px'}});
   container.appendChild(body);

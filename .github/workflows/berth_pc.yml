@@ -1,6 +1,6 @@
 name: Berth PC Relay
 
-# Started every 10 minutes by the office PC with port-entry reports and JUCT,
+# Started every hour by the office PC with port-entry reports and JUCT,
 # which the GitHub server cannot read reliably. Stored in config 'berth_pc'
 # and picked up by the next Korean Berth Sync round.
 on:
@@ -31,7 +31,7 @@ jobs:
           BERTH_PC: ${{ inputs.data }}
         run: python3 sync/berth.py --store
 
-      # Runs every 10 minutes, so it doubles as the watchdog for both loops
+      # Runs every hour, so it doubles as the watchdog for both loops
       - name: Restart a loop that is not running
         if: ${{ !cancelled() }}
         env:

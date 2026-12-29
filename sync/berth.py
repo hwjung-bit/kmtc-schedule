@@ -496,7 +496,7 @@ def collect(relay=None):
                                                     select='code,name')}
     with cf.ThreadPoolExecutor(8) as ex:
         plan = ex.submit(app_calls)
-        jobs = [(p, t, ex.submit(from_relay(relay, t, f)))
+        jobs = [(p, t, ex.submit(from_relay(relay, t, f, ships)))
                 for p, t, f in SITES + report_sites()]
     plan, calls, status, seen = plan.result(), [], [], set()
     for port, term, job in jobs:
@@ -605,11 +605,13 @@ def iso(t):
     return t.strftime('%Y-%m-%dT%H:%M:00+09:00') if t else None
 
 
-def payload(calls, status, old):
+def payload(calls, status, old, relay=None):
     """App feed. A source that failed keeps its last good rows and time."""
     at = iso(NOW)
     was = {t['name']: t for t in old.get('terminals', [])}
-    terms = [dict(name=t, at=was.get(t, {}).get('at') if err else at,
+    # A relayed source is as old as its own reading, not this round
+    terms = [dict(name=t, at=((relay or {}).get(t) or {}).get('at')
+                  or (was.get(t, {}).get('at') if err else at),
                   ok=not err) for t, _, err in status]
     rows = [dict(code=c['code'], port=c['port'], term=c['term'],
                  dock=c.get('dock') or c['term'], berth=c['berth'],
@@ -645,7 +647,8 @@ def payload(calls, status, old):
 
 # Refuses connections from the GitHub server, so only the PC may read it
 PC_ONLY = '정일 JUCT'
-RELAY_MAX_AGE = timedelta(minutes=35)
+# The PC reads hourly; allow one missed turn before the server steps in
+RELAY_MAX_AGE = timedelta(minutes=125)
 RELAY_WORKFLOW = 'berth_pc.yml'
 RELAY_REPO = 'hwjung-bit/kmtc-schedule'
 RELAY_LOG = Path(__file__).with_name('relay_last.txt')
@@ -657,7 +660,14 @@ def relay_rows(got):
             for r in (got or {}).get('rows', [])]
 
 
-def from_relay(relay, term, fetch):
+def pack(rows, names):
+    """Our ships only, in the form kept in config 'berth_pc'."""
+    return dict(at=iso(NOW), rows=[
+        {k: iso(v) if isinstance(v, datetime) else v for k, v in r.items()}
+        for r in rows if norm(r['name']) in names])
+
+
+def from_relay(relay, term, fetch, names):
     """Recent PC result if there is one, otherwise the site itself."""
     if relay is None:
         return fetch
@@ -667,7 +677,17 @@ def from_relay(relay, term, fetch):
     if term == PC_ONLY:
         def fetch():
             raise RuntimeError('PC 조회값 없음')
-    return fetch
+        return fetch
+    if not term.startswith('입항신고'):
+        return fetch
+
+    def hourly():
+        # Rounds are 10 minutes apart, so one round an hour asks the portal
+        if NOW.minute >= 10:
+            raise RuntimeError('다음 정시 조회 대기')
+        relay[term] = pack(fetch(), names)
+        return relay_rows(relay[term])
+    return hourly
 
 
 def config_value(key):
@@ -696,13 +716,9 @@ def relay():
     with cf.ThreadPoolExecutor(4) as ex:
         for term, job in [(t, ex.submit(f)) for t, f in sites]:
             try:
-                rows = [r for r in job.result() if norm(r['name']) in names]
+                out[term] = pack(job.result(), names)
             except Exception as e:
                 bad.append(f'{term}: {type(e).__name__}')
-                continue
-            out[term] = dict(at=iso(NOW), rows=[
-                {k: iso(v) if isinstance(v, datetime) else v
-                 for k, v in r.items()} for r in rows])
     note = (f'{NOW:%Y-%m-%d %H:%M} 성공 {len(out)}/{len(sites)}, 기항 '
             f"{sum(len(v['rows']) for v in out.values())}건"
             + (f' / 실패 {bad}' if bad else ''))
@@ -740,10 +756,13 @@ def publish():
     except Exception as e:
         print('relay unreadable:', repr(e)[:200])
         relayed = {}
+    before = json.dumps(relayed)
     calls, status, _ = collect(relayed)
+    if json.dumps(relayed) != before:
+        save_config('berth_pc', relayed)
     if all(err for _, _, err in status):
         raise RuntimeError('every terminal failed')
-    data = payload(calls, status, config_value('berth_kr'))
+    data = payload(calls, status, config_value('berth_kr'), relayed)
     save_config('berth_kr', data)
     print(data['at'], len(data['rows']), 'calls; failed:',
           [f'{t}: {e}' for t, _, e in status if e])

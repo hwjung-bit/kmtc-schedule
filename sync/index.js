@@ -949,17 +949,19 @@ function sleep(ms) {
 // minute (107 voyages in 22.5 min with 88 retries; the daily sweep held the
 // same rate for five hours). Spacing calls to match avoids nearly all 429s,
 // and the budget of ~300 calls an hour is then spent by urgency:
-//   near  voyages calling within 5 days   every 15 min  (~40 calls)
-//   mid   the rest of the next 30 days    every 90 min  (~70 calls)
+//   near  voyages calling within 5 days   every hour    (~45 calls)
+//   mid   the rest of the next 30 days    every 3 hours (~65 calls)
 //   deep  one vessel at a time, 180 days + discovery, about once a day
 //   sib   the deep sweep also probes other directions every 4 days: about
 //         1,100 calls fleet-wide, which alone made a daily deep impossible
 // Deep work used to be one 5-hour run that hit the job timeout every day
 // and held up the frequent run meanwhile. Now it yields before every call.
-const LOOP_INTERVAL_MS = 12200;
+// Hourly since 2026-12-29 by request: well under the quota, four calls a
+// minute at most, and idle for much of the day.
+const LOOP_INTERVAL_MS = 15000;
 const NEAR_LOOP_DAYS = 5;
-const NEAR_EVERY_MS = 15 * 60000;
-const MID_EVERY_MS = 90 * 60000;
+const NEAR_EVERY_MS = 60 * 60000;
+const MID_EVERY_MS = 180 * 60000;
 const DEEP_EVERY_MS = 22 * 3600000;
 const SIBLING_EVERY_MS = 94 * 3600000;
 // One vessel at a time, so the probes never bunch up on a single day
