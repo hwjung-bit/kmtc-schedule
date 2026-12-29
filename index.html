@@ -2483,11 +2483,18 @@ function koreaChip(c, left, right) {
   return el;
 }
 
-function koreaMonth(year, month, calls, from, to) {
+// One calendar from this week on; months follow each other without a break
+function koreaCalendar(calls, from, to) {
+  const day = (d, n) => new Date(d.getFullYear(), d.getMonth(),
+    d.getDate() + n);
+  const final = day(to, -1);
+  const ym = d => `${d.getFullYear()}년 ${d.getMonth() + 1}월`;
+  const title = ym(from) === ym(final) ? ym(from)
+    : `${ym(from)} ~ ${ym(final)}`;
   const box = h('div', {style:{background:'var(--card)',borderRadius:'12px',
     border:'1px solid var(--cardbr)',padding:'10px clamp(4px,1.6vw,10px)',marginBottom:'10px'}},
     h('div', {style:{fontWeight:'800',fontSize:'14px',color:'var(--ink)',
-      marginBottom:'6px'}}, `${year}년 ${month + 1}월`));
+      marginBottom:'6px'}}, title));
   const line = '1px solid var(--cardbr)';
   const week = rows => h('div', {style:{display:'grid',borderLeft:line,
     gridTemplateColumns:'repeat(7,minmax(0,1fr))',gridTemplateRows:rows}});
@@ -2502,18 +2509,14 @@ function koreaMonth(year, month, calls, from, to) {
   box.appendChild(head);
 
   const today = new Date().toDateString();
-  const last = new Date(year, month + 1, 0).getDate();
   const stays = calls.map(c => [c, ...koreaStay(c)]);
-  for (let sun = 1 - new Date(year, month, 1).getDay(); sun <= last;
-    sun += 7) {
-    // Columns of this week that belong to the month
-    const c0 = Math.max(0, 1 - sun), c1 = Math.min(6, last - sun);
-    const start = new Date(year, month, sun + c0);
-    const end = new Date(year, month, sun + c1);
-    const col = d => c0 + Math.round((d - start) / 86400000);
+  for (let start = day(from, -from.getDay()); start <= final;
+    start = day(start, 7)) {
+    const end = day(start, 6);
+    const col = d => Math.round((d - start) / 86400000);
     const bars = stays.filter(([, a, z]) => a <= end && z >= start)
       .map(([c, a, z]) => ({ c, left: a < start, right: z > end,
-        a: a < start ? c0 : col(a), z: z > end ? c1 : col(z) }))
+        a: a < start ? 0 : col(a), z: z > end ? 6 : col(z) }))
       .sort((x, y) => x.a - y.a || y.right - x.right || y.z - x.z
         || x.c.in - y.c.in);
     // Put each bar on the first line that is free on all its days
@@ -2527,17 +2530,19 @@ function koreaMonth(year, month, calls, from, to) {
     const grid = week(
       `18px ${'18px '.repeat(lines.length)}minmax(3px,1fr)`);
     for (let i = 0; i < 7; i++) {
-      const d = new Date(year, month, sun + i);
-      const mine = i >= c0 && i <= c1;
-      const isToday = mine && d.toDateString() === today;
+      const d = day(start, i);
+      const isToday = d.toDateString() === today;
+      // Name the month on its first day and on the first day shown
+      const named = d.getDate() === 1 || (i === 0 && start <= from);
       grid.appendChild(h('div', {style:{gridColumn:String(i + 1),
         gridRow:'1 / -1',borderRight:line,borderBottom:line,
-        minHeight: end >= from && start < to ? '46px' : '20px',
-        fontSize:'11px',textAlign:'center',paddingTop:'2px',
+        minHeight:'46px',fontSize:'11px',textAlign:'center',paddingTop:'2px',
         background: isToday ? 'rgba(0,100,180,.10)' : 'transparent'}},
-        mine ? h('span', {style:{fontWeight: isToday ? '800' : '500',
-          color:dayColor(i),opacity: d >= from && d < to ? '1' : '0.35'}},
-          String(d.getDate())) : null));
+        h('span', {style:{color:dayColor(i),
+          fontWeight: isToday || named ? '800' : '500',
+          opacity: d >= from && d < to ? '1' : '0.35'}},
+          named ? `${d.getMonth() + 1}/${d.getDate()}`
+            : String(d.getDate()))));
     }
     bars.forEach(b => {
       const el = koreaChip(b.c, b.left, b.right);
@@ -2588,16 +2593,12 @@ function renderKoreaTab(container) {
   body.appendChild(h('div', {style:{display:'flex',alignItems:'center',
     gap:'8px',marginBottom:'10px'}}, [inp, note]));
   body.appendChild(koreaFleetButtons(all));
-  for (let i = 0; i < 2; i++) {
-    const m = new Date(now.getFullYear(), now.getMonth() + i, 1);
-    body.appendChild(koreaMonth(m.getFullYear(), m.getMonth(),
-      calls, from, to));
-  }
+  body.appendChild(koreaCalendar(calls, from, to));
   markKorea(body, note);
   const bad = b.terminals.filter(t => !t.ok).map(t => t.name);
   body.appendChild(h('div', {style:{fontSize:'11px',color:'var(--ink3)',
     lineHeight:'1.7'}}, [
-    h('div', null, '막대 접안~출항 · 색 채움 접안 중 · 실선 터미널·신고 · 점선 ICC 예상'
+    h('div', null, '막대 접안~출항 · 색 채움 접안 중 · 실선 터미널·신고 · 점선 ICC 예상(회사 API)'
       + ' · 취소선 기항 취소'),
     bad.length ? h('div', {style:{color:'#d32f2f'}},
       '조회 실패: ' + bad.join(', ')) : null
