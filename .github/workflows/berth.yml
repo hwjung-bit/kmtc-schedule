@@ -11,6 +11,10 @@ concurrency:
   group: berth-sync
   cancel-in-progress: false
 
+permissions:
+  actions: write
+  contents: read
+
 jobs:
   berth:
     runs-on: ubuntu-latest
@@ -25,3 +29,14 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           DATAGO_KEY: ${{ secrets.DATAGO_KEY }}
         run: python sync/berth.py --publish
+
+      # GitHub starts scheduled runs hours late, so each run queues its own
+      # successor. A failed run waits first, to avoid a tight crash loop.
+      - name: Queue the next run
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FAILED: ${{ failure() }}
+        run: |
+          if [ "$FAILED" = "true" ]; then sleep 300; fi
+          gh workflow run berth.yml -R "$GITHUB_REPOSITORY"

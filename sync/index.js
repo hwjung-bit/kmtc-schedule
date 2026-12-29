@@ -44,6 +44,10 @@ let lastCallAt = 0;
 let rateLimitHits = 0;
 let failedFetches = 0;
 let callInterval = MIN_INTERVAL_MS;
+// Loop mode sets this: spacing already matches the quota, so a 429 must
+// not move it. (The 3 s cap used to pull 12.2 s down to 3 s on the first
+// 429, which cost 1,187 refused calls in one run.)
+let fixedInterval = false;
 let peakInterval = MIN_INTERVAL_MS;
 let cleanCalls = 0;
 let beforeCall = null;
@@ -52,6 +56,7 @@ let beforeCall = null;
 function onRateLimited() {
   rateLimitHits++;
   cleanCalls = 0;
+  if (fixedInterval) return;
   callInterval = Math.min(
     Math.round(callInterval * 1.4), MAX_INTERVAL_MS);
   if (callInterval > peakInterval) peakInterval = callInterval;
@@ -59,7 +64,7 @@ function onRateLimited() {
 
 // Creep back toward the floor once the gateway stops complaining.
 function onCleanCall() {
-  if (callInterval <= MIN_INTERVAL_MS) return;
+  if (fixedInterval || callInterval <= MIN_INTERVAL_MS) return;
   if (++cleanCalls < EASE_AFTER_CLEAN) return;
   cleanCalls = 0;
   callInterval = Math.max(callInterval - 100, MIN_INTERVAL_MS);
@@ -276,6 +281,41 @@ async function sbDelete(table, filters) {
   }
 }
 
+const CALL_FIELDS = ['direction', 'port_code', 'port_name', 'terminal',
+  'arrival_status', 'departure_status'];
+
+// Same text for the same call, whichever way the timestamp is written
+function callSignature(r) {
+  const t = v => (v ? Date.parse(v) : 0);
+  return JSON.stringify([...CALL_FIELDS.map(f => r[f] || ''),
+    t(r.eta), t(r.etb), t(r.etd), !!r.skip]);
+}
+
+/**
+ * Write one voyage only if it differs from what is stored, so `fetched_at`
+ * marks the last change and open apps can ask for changes alone.
+ * New rows go in before the old ones leave: a failed insert then keeps the
+ * old voyage instead of losing it. Returns 'same', 'saved' or 'failed'.
+ */
+async function storeVoyage(vesselCode, voyageNo, rows) {
+  const { data: old, error } = await sb.from('schedules').select('*')
+    .eq('vessel_code', vesselCode).eq('voyage_no', voyageNo);
+  if (error) {
+    console.error('Supabase GET error:', error.message);
+    return 'failed';
+  }
+  const sig = list => list.map(callSignature).sort().join('\n');
+  if (old.length && sig(old) === sig(rows)) return 'same';
+  if (!(await sbPost('schedules', rows))) return 'failed';
+  if (old.length) {
+    const { error: delError } = await sb.from('schedules').delete()
+      .in('id', old.map(r => r.id));
+    // Leftovers make the voyage differ next time, so it is cleaned then
+    if (delError) console.error('Supabase DELETE error:', delError.message);
+  }
+  return 'saved';
+}
+
 // ── Full Fetch (all vessels, ±2.5 years) ────────────────────────────────────
 
 async function initFullFetch() {
@@ -435,9 +475,11 @@ async function syncSchedules(opts) {
   if (discover) {
     const PAGE = 1000;
     for (let from = 0; ; from += PAGE) {
-      const { data: page } = await sb
+      let kq = sb
         .from('schedules')
-        .select('vessel_code,voyage_no,port_code')
+        .select('vessel_code,voyage_no,port_code');
+      if (opts.vessels) kq = kq.in('vessel_code', ships.map(s => s.code));
+      const { data: page } = await kq
         .order('id', { ascending: true })
         .range(from, from + PAGE - 1);
       if (!page || !page.length) break;
@@ -451,7 +493,7 @@ async function syncSchedules(opts) {
     console.log(`dedup keys: ${existingKeys.size}`);
   }
 
-  let totalNew = 0, totalUpdated = 0;
+  let totalNew = 0, totalUpdated = 0, totalChanged = 0;
   const horizonStr = new Date(
     Date.now() + HORIZON_DAYS * 24 * 3600 * 1000)
     .toISOString().split('T')[0];
@@ -615,16 +657,11 @@ async function syncSchedules(opts) {
         vc, fvoy, '', res.rows);
       if (!frows.length) continue;
 
-      // Delete old rows for this voyage
-      await sbDelete('schedules', {
-        vessel_code: vc,
-        voyage_no: fvoy
-      });
-      // Insert fresh
-      const inserted = await sbPost('schedules', frows);
-      if (!inserted) {
-        console.error(`DATA LOSS RISK ${vc}/${fvoy}: ` +
-          `deleted but insert failed`);
+      const stored = await storeVoyage(vc, fvoy, frows);
+      if (stored === 'failed') { skippedVoys++; continue; }
+      if (stored === 'saved') {
+        totalChanged++;
+        console.log(`${vc}/${fvoy}: changed`);
       }
       refreshedVoys++;
       if (opts.track) opts.track.add(`${vc}:${fvoy}`);
@@ -688,7 +725,7 @@ async function syncSchedules(opts) {
     // gateway) never arrived: four months blank around the new year.
     // Probe only the holes, so a vessel with an unbroken run costs nothing.
     let gapVoys = 0;
-    if (opts.siblings) {
+    if (opts.siblings || opts.holes) {
       for (const sq of sequenceHoles([...futureVoys])) {
         for (const dir of ALL_DIRS) {
           const voy = sq + dir;
@@ -738,7 +775,7 @@ async function syncSchedules(opts) {
     totalUpdated += updatedCount;
     console.log(`${vc}: +${newRows.length} new,` +
       ` ${refreshedVoys}/${futureVoys.size} voys refreshed` +
-      (skippedVoys ? `, ${skippedVoys} skipped (API)` : '') +
+      (skippedVoys ? `, ${skippedVoys} skipped` : '') +
       (purgedVoys ? `, ${purgedVoys} ghost purged` : '') +
       (siblingVoys ? `, ${siblingVoys} sibling dir added` : '') +
       (gapVoys ? `, ${gapVoys} hole voys filled` : '') +
@@ -754,7 +791,7 @@ async function syncSchedules(opts) {
   }], 'key');
 
   console.log(`=== SYNC DONE: +${totalNew} new,` +
-    ` ${totalUpdated} updated ===`);
+    ` ${totalUpdated} checked, ${totalChanged} voyages changed ===`);
 }
 
 /**
@@ -915,6 +952,8 @@ function sleep(ms) {
 //   near  voyages calling within 5 days   every 15 min  (~40 calls)
 //   mid   the rest of the next 30 days    every 90 min  (~70 calls)
 //   deep  one vessel at a time, 180 days + discovery, about once a day
+//   sib   the deep sweep also probes other directions every 4 days: about
+//         1,100 calls fleet-wide, which alone made a daily deep impossible
 // Deep work used to be one 5-hour run that hit the job timeout every day
 // and held up the frequent run meanwhile. Now it yields before every call.
 const LOOP_INTERVAL_MS = 12200;
@@ -922,6 +961,9 @@ const NEAR_LOOP_DAYS = 5;
 const NEAR_EVERY_MS = 15 * 60000;
 const MID_EVERY_MS = 90 * 60000;
 const DEEP_EVERY_MS = 22 * 3600000;
+const SIBLING_EVERY_MS = 94 * 3600000;
+// One vessel at a time, so the probes never bunch up on a single day
+const SIBLING_GAP_MS = 3600000;
 
 async function markDone(key) {
   await sbUpsert('config', [{
@@ -931,7 +973,8 @@ async function markDone(key) {
 
 async function runLoop(minutes) {
   const deadline = Date.now() + minutes * 60000;
-  callInterval = LOOP_INTERVAL_MS;
+  callInterval = peakInterval = LOOP_INTERVAL_MS;
+  fixedInterval = true;
   const { data: cfg } = await sb
     .from('config').select('key,value').like('key', 'sync:%');
   const done = {};
@@ -980,9 +1023,12 @@ async function runLoop(minutes) {
       const next = (ships || []).map(s => s.code)
         .sort((a, b) => age('deep:' + b) - age('deep:' + a))[0];
       if (next && age('deep:' + next) >= DEEP_EVERY_MS) {
+        const siblings = age('sib:' + next) >= SIBLING_EVERY_MS
+          && ships.every(s => age('sib:' + s.code) >= SIBLING_GAP_MS);
         await syncSchedules({
-          discover: true, siblings: true,
+          discover: true, holes: true, siblings,
           aheadDays: HORIZON_DAYS, vessels: next });
+        if (siblings) await finish('sib:' + next);
         await finish('deep:' + next);
         continue;
       }

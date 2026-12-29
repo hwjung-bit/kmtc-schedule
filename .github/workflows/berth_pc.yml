@@ -16,6 +16,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
+  actions: write
   contents: read
 
 jobs:
@@ -29,3 +30,22 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           BERTH_PC: ${{ inputs.data }}
         run: python3 sync/berth.py --store
+
+      # Runs every 10 minutes, so it doubles as the watchdog for both loops
+      - name: Restart a loop that is not running
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for wf in sync.yml berth.yml; do
+            n=$(gh run list -R "$GITHUB_REPOSITORY" --workflow "$wf" --limit 20 \
+              --json status -q 'map(select(.status != "completed")) | length')
+            if [ "$n" = "0" ]; then
+              echo "$wf is not running, starting it"
+              if [ "$wf" = "sync.yml" ]; then
+                gh workflow run "$wf" -R "$GITHUB_REPOSITORY" -f mode=loop
+              else
+                gh workflow run "$wf" -R "$GITHUB_REPOSITORY"
+              fi
+            fi
+          done
