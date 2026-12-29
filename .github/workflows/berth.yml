@@ -6,6 +6,11 @@ on:
   schedule:
     - cron: '17,47 * * * *'
   workflow_dispatch:
+    inputs:
+      minutes:
+        description: 'Loop length in minutes'
+        required: false
+        default: '330'
 
 concurrency:
   group: berth-sync
@@ -28,6 +33,7 @@ jobs:
         env:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           DATAGO_KEY: ${{ secrets.DATAGO_KEY }}
+          LOOP_MINUTES: ${{ github.event.inputs.minutes || '330' }}
         run: python sync/berth.py --publish
 
       # GitHub starts scheduled runs hours late, so each run queues its own
@@ -36,7 +42,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
-          FAILED: ${{ failure() }}
+          JOB_STATUS: ${{ job.status }}
         run: |
-          if [ "$FAILED" = "true" ]; then sleep 300; fi
+          if [ "$JOB_STATUS" != "success" ]; then sleep 300; fi
           gh workflow run berth.yml -R "$GITHUB_REPOSITORY"

@@ -26,6 +26,10 @@ on:
         description: 'Vessel code (single), or comma list to limit wide/longrange'
         required: false
         default: ''
+      minutes:
+        description: 'Loop length in minutes'
+        required: false
+        default: '330'
 
 # One loop at a time. Manual runs get their own group so the in-app
 # sync button does not wait hours behind the loop.
@@ -63,6 +67,7 @@ jobs:
           KMTC_API_KEY: ${{ secrets.KMTC_API_KEY }}
           SYNC_MODE: ${{ github.event.inputs.mode || 'loop' }}
           VESSEL_CODE: ${{ github.event.inputs.vessel_code || '' }}
+          LOOP_MINUTES: ${{ github.event.inputs.minutes || '330' }}
         run: node index.js
 
       # GitHub starts scheduled runs hours late, so each run queues its own
@@ -71,7 +76,7 @@ jobs:
         if: ${{ !cancelled() && (github.event.inputs.mode || 'loop') == 'loop' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          FAILED: ${{ failure() }}
+          JOB_STATUS: ${{ job.status }}
         run: |
-          if [ "$FAILED" = "true" ]; then sleep 300; fi
+          if [ "$JOB_STATUS" != "success" ]; then sleep 300; fi
           gh workflow run sync.yml -R "$GITHUB_REPOSITORY" -f mode=loop
