@@ -94,6 +94,21 @@ input[type=date]{color-scheme:light}
   max-width:480px;margin:0 auto;
   background:var(--page)}
 
+/* ===== Korea calendar ===== */
+/* Phone: a one-day bar is too narrow for one line, so the port goes below */
+.kr-cal{--kr-fs:12px;--kr-row:32px;--kr-day:14px;--kr-pad:10px 4px}
+.kr-chip{display:flex;align-items:center;justify-content:center;
+  font-size:var(--kr-fs);line-height:1.15;overflow:hidden;white-space:nowrap;
+  font-family:Inter;font-weight:700;letter-spacing:-.3px;border-radius:5px;
+  text-align:center}
+.kr-one{flex-direction:column}
+@media (min-width:700px){
+  #app:has(.kr-cal){max-width:1240px}
+  .kr-cal{--kr-fs:clamp(12px,1.45vw,17px);--kr-row:30px;--kr-day:17px;
+    --kr-pad:14px}
+  .kr-one{flex-direction:row}
+}
+
 /* ===== Tab Content ===== */
 .tab-content{flex:1;overflow-y:auto;
   -webkit-overflow-scrolling:touch;
@@ -177,7 +192,7 @@ input[type=date]{color-scheme:light}
   pointer-events:none;max-width:calc(100vw - 16px);
   padding:6px 10px;border-radius:8px;
   background:#1f2a3d;color:#fff;
-  font-size:12px;font-weight:600;line-height:1.4;
+  font-size:14px;font-weight:600;line-height:1.4;
   box-shadow:0 4px 14px rgba(0,0,0,.25)}
 .port-times{display:flex;gap:10px;flex:0 0 auto}
 .port-time{width:68px;text-align:right;
@@ -2459,22 +2474,19 @@ function koreaChip(c, left, right) {
     `ETD ${fmtDay(c.out)}`, `부두 ${dock}`,
     `선석 ${berth}`
   ].join('\n');
-  const el = h('div', {'data-port-tip': tip,
+  const el = h('div', {className:'kr-chip','data-port-tip': tip,
     'data-kr-call': `${c.code} ${c.port} ${+c.in}`,
     'data-kr-ship': `${c.code} ${ship.name || ''}`.toUpperCase(),
     'data-kr-opacity': skip ? '0.45' : '1',
     'data-kr-bg': berthed ? color : 'transparent',
     'data-kr-color': berthed ? '#fff' : color, style:{
-    fontSize:'clamp(7.4px,2.1vw,9.5px)',fontWeight:'700',fontFamily:'Inter',
-    letterSpacing:'-0.4px',lineHeight:'14px',margin: `2px ${right ? 0 : 1}px 0 ${left ? 0 : 1}px`,
-    padding:'0',borderRadius:'4px',textAlign:'center',
-    whiteSpace:'nowrap',overflow:'hidden',
+    margin: `2px ${right ? 0 : 1}px 0 ${left ? 0 : 1}px`,
     border:`1px ${c.icc ? 'dashed' : 'solid'} ${color}`,
     background: berthed ? color : 'transparent',
     color: berthed ? '#fff' : color,
     opacity: skip ? '0.45' : '1',
     textDecoration: skip ? 'line-through' : 'none'
-  }}, `${c.code}(${c.port})`);
+  }}, [h('span', null, c.code), h('span', null, `(${c.port})`)]);
   if (left) Object.assign(el.style,
     {borderLeft:'none', borderTopLeftRadius:'0', borderBottomLeftRadius:'0'});
   if (right) Object.assign(el.style,
@@ -2491,10 +2503,11 @@ function koreaCalendar(calls, from, to) {
   const ym = d => `${d.getFullYear()}년 ${d.getMonth() + 1}월`;
   const title = ym(from) === ym(final) ? ym(from)
     : `${ym(from)} ~ ${ym(final)}`;
-  const box = h('div', {style:{background:'var(--card)',borderRadius:'12px',
-    border:'1px solid var(--cardbr)',padding:'10px clamp(4px,1.6vw,10px)',marginBottom:'10px'}},
-    h('div', {style:{fontWeight:'800',fontSize:'14px',color:'var(--ink)',
-      marginBottom:'6px'}}, title));
+  const box = h('div', {className:'kr-cal',style:{
+    background:'var(--card)',borderRadius:'12px',
+    border:'1px solid var(--cardbr)',padding:'var(--kr-pad)',marginBottom:'10px'}},
+    h('div', {style:{fontWeight:'800',fontSize:'17px',color:'var(--ink)',
+      marginBottom:'8px'}}, title));
   const line = '1px solid var(--cardbr)';
   const week = rows => h('div', {style:{display:'grid',borderLeft:line,
     gridTemplateColumns:'repeat(7,minmax(0,1fr))',gridTemplateRows:rows}});
@@ -2503,8 +2516,8 @@ function koreaCalendar(calls, from, to) {
   const head = week('auto');
   head.style.borderTop = line;
   '일월화수목금토'.split('').forEach((d, i) => head.appendChild(
-    h('div', {style:{textAlign:'center',fontSize:'11px',fontWeight:'700',
-      padding:'2px',borderRight:line,borderBottom:line,
+    h('div', {style:{textAlign:'center',fontSize:'var(--kr-day)',
+      fontWeight:'700',padding:'3px',borderRight:line,borderBottom:line,
       color:dayColor(i)}}, d)));
   box.appendChild(head);
 
@@ -2528,7 +2541,7 @@ function koreaCalendar(calls, from, to) {
       b.line = n;
     });
     const grid = week(
-      `18px ${'18px '.repeat(lines.length)}minmax(3px,1fr)`);
+      `26px ${'var(--kr-row) '.repeat(lines.length)}minmax(4px,1fr)`);
     for (let i = 0; i < 7; i++) {
       const d = day(start, i);
       const isToday = d.toDateString() === today;
@@ -2536,7 +2549,8 @@ function koreaCalendar(calls, from, to) {
       const named = d.getDate() === 1 || (i === 0 && start <= from);
       grid.appendChild(h('div', {style:{gridColumn:String(i + 1),
         gridRow:'1 / -1',borderRight:line,borderBottom:line,
-        minHeight:'46px',fontSize:'11px',textAlign:'center',paddingTop:'2px',
+        minHeight:'60px',fontSize:'var(--kr-day)',textAlign:'center',
+        paddingTop:'3px',
         background: isToday ? 'rgba(0,100,180,.10)' : 'transparent'}},
         h('span', {style:{color:dayColor(i),
           fontWeight: isToday || named ? '800' : '500',
@@ -2546,6 +2560,7 @@ function koreaCalendar(calls, from, to) {
     }
     bars.forEach(b => {
       const el = koreaChip(b.c, b.left, b.right);
+      if (b.a === b.z) el.classList.add('kr-one');
       el.style.gridColumn = `${b.a + 1} / ${b.z + 2}`;
       el.style.gridRow = String(b.line + 2);
       grid.appendChild(el);
@@ -2567,7 +2582,7 @@ function renderKoreaTab(container) {
         + (stale ? ' (갱신 지연)' : '') : '아직 자료 없음')
         + ' · 10분마다 자동 갱신')
   ]));
-  const body = h('div', {style:{padding:'10px 16px 20px'}});
+  const body = h('div', {style:{padding:'10px 8px 20px'}});
   container.appendChild(body);
   if (!b) return;
 
@@ -2596,7 +2611,7 @@ function renderKoreaTab(container) {
   body.appendChild(koreaCalendar(calls, from, to));
   markKorea(body, note);
   const bad = b.terminals.filter(t => !t.ok).map(t => t.name);
-  body.appendChild(h('div', {style:{fontSize:'11px',color:'var(--ink3)',
+  body.appendChild(h('div', {style:{fontSize:'13px',color:'var(--ink3)',
     lineHeight:'1.7'}}, [
     h('div', null, '막대 접안~출항 · 색 채움 접안 중 · 실선 터미널·신고 · 점선 ICC 예상(회사 API)'
       + ' · 취소선 기항 취소'),
