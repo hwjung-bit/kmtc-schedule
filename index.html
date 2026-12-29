@@ -2321,16 +2321,16 @@ function koreaDock(dock, berth) {
 // Matching vessels stand out, the rest fade; empty text resets the calendar
 function markKorea(box, note) {
   const q = (state.koreaQuery || '').trim().toUpperCase();
-  let n = 0;
+  const found = new Set();
   box.querySelectorAll('[data-kr-ship]').forEach(el => {
     const hit = q && el.dataset.krShip.includes(q);
-    if (hit) n++;
+    if (hit) found.add(el.dataset.krCall);
     el.style.opacity = q && !hit ? '0.15' : el.dataset.krOpacity;
     el.style.boxShadow = hit ? '0 0 0 2px #ff9800' : 'none';
     el.style.background = hit ? '#ffe082' : el.dataset.krBg;
     el.style.color = hit ? '#222' : el.dataset.krColor;
   });
-  note.textContent = q ? `${n}건` : '';
+  note.textContent = q ? `${found.size}건` : '';
 }
 
 // Terminal rows first. Calls no terminal has posted yet (or whose terminal
@@ -2412,24 +2412,43 @@ async function toggleCharter(code) {
   render();
 }
 
+// Owned ships run by Hana Shipping are the SUNNY series
+function koreaFleetOf(code) {
+  if (isCharter(code)) return '용선';
+  const ship = state.ships.find(s => s.code === code) || {};
+  return /^SUNNY/i.test(ship.name || '') ? '하나쉬핑' : 'KMTC';
+}
+
 function koreaFleetButtons(calls) {
   const now = state.koreaFleet || '전체';
-  const count = {'전체': calls.length,
-    '용선': calls.filter(c => isCharter(c.code)).length};
-  count['사선'] = count['전체'] - count['용선'];
   return h('div', {style:{display:'flex',gap:'6px',marginBottom:'10px'}},
-    ['전체', '사선', '용선'].map(name => h('button', {
-      'data-kr-fleet': name, style:{
+    ['전체', 'KMTC', '하나쉬핑', '용선'].map(name => {
+      const n = calls.filter(c => name === '전체'
+        || koreaFleetOf(c.code) === name).length;
+      return h('button', {'data-kr-fleet': name, style:{
         flex:'1',padding:'8px 0',borderRadius:'10px',cursor:'pointer',
-        fontSize:'13px',fontWeight:'700',border:'1px solid '
-          + (now === name ? '#0064B4' : 'var(--cardbr)'),
+        fontSize:'13px',fontWeight:'700',whiteSpace:'nowrap',
+        border:'1px solid ' + (now === name ? '#0064B4' : 'var(--cardbr)'),
         background: now === name ? '#0064B4' : 'var(--card)',
         color: now === name ? '#fff' : 'var(--ink2)'
       }, onClick: () => { state.koreaFleet = name; render(); }
-    }, `${name} ${count[name]}`)));
+      }, `${name} ${n}`);
+    }));
 }
 
-function koreaChip(c) {
+const midnight = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+
+// First and last calendar day alongside. Without a berthing time (still at
+// anchorage) or for a skipped call only the arrival day is marked.
+function koreaStay(c) {
+  const a = midnight(c.in);
+  if (!c.etb || c.state.startsWith('기항 취소') || !c.out || c.out <= c.in)
+    return [a, a];
+  return [a, midnight(new Date(c.out - 60000))];
+}
+
+// left / right: the bar goes on in the previous / next week
+function koreaChip(c, left, right) {
   const ship = state.ships.find(s => s.code === c.code) || {};
   const color = KR_COLORS[c.port];
   const berthed = c.state === '접안 중';
@@ -2440,14 +2459,15 @@ function koreaChip(c) {
     `ETD ${fmtDay(c.out)}`, `부두 ${dock}`,
     `선석 ${berth}`
   ].join('\n');
-  return h('div', {'data-port-tip': tip,
+  const el = h('div', {'data-port-tip': tip,
+    'data-kr-call': `${c.code} ${c.port} ${+c.in}`,
     'data-kr-ship': `${c.code} ${ship.name || ''}`.toUpperCase(),
     'data-kr-opacity': skip ? '0.45' : '1',
     'data-kr-bg': berthed ? color : 'transparent',
     'data-kr-color': berthed ? '#fff' : color, style:{
-    fontSize:'9.5px',fontWeight:'700',fontFamily:'Inter',
-    letterSpacing:'-0.3px',lineHeight:'1.5',marginTop:'2px',
-    padding:'0 1px',borderRadius:'4px',textAlign:'center',
+    fontSize:'clamp(7.4px,2.1vw,9.5px)',fontWeight:'700',fontFamily:'Inter',
+    letterSpacing:'-0.4px',lineHeight:'14px',margin: `2px ${right ? 0 : 1}px 0 ${left ? 0 : 1}px`,
+    padding:'0',borderRadius:'4px',textAlign:'center',
     whiteSpace:'nowrap',overflow:'hidden',
     border:`1px ${c.icc ? 'dashed' : 'solid'} ${color}`,
     background: berthed ? color : 'transparent',
@@ -2455,43 +2475,79 @@ function koreaChip(c) {
     opacity: skip ? '0.45' : '1',
     textDecoration: skip ? 'line-through' : 'none'
   }}, `${c.code}(${c.port})`);
+  if (left) Object.assign(el.style,
+    {borderLeft:'none', borderTopLeftRadius:'0', borderBottomLeftRadius:'0'});
+  if (right) Object.assign(el.style,
+    {borderRight:'none', borderTopRightRadius:'0',
+      borderBottomRightRadius:'0'});
+  return el;
 }
 
 function koreaMonth(year, month, calls, from, to) {
-  const grid = h('div', {style:{display:'grid',
-    gridTemplateColumns:'repeat(7,minmax(0,1fr))',
-    borderTop:'1px solid var(--cardbr)',
-    borderLeft:'1px solid var(--cardbr)'}});
-  const cell = (kids, extra) => h('div', {style:Object.assign({
-    borderRight:'1px solid var(--cardbr)',padding:'2px',
-    borderBottom:'1px solid var(--cardbr)'}, extra)}, kids);
+  const box = h('div', {style:{background:'var(--card)',borderRadius:'12px',
+    border:'1px solid var(--cardbr)',padding:'10px clamp(4px,1.6vw,10px)',marginBottom:'10px'}},
+    h('div', {style:{fontWeight:'800',fontSize:'14px',color:'var(--ink)',
+      marginBottom:'6px'}}, `${year}년 ${month + 1}월`));
+  const line = '1px solid var(--cardbr)';
+  const week = rows => h('div', {style:{display:'grid',borderLeft:line,
+    gridTemplateColumns:'repeat(7,minmax(0,1fr))',gridTemplateRows:rows}});
   const dayColor = d => d === 0 ? '#d32f2f' : d === 6 ? '#0064B4'
     : 'var(--ink2)';
-  '일월화수목금토'.split('').forEach((d, i) => grid.appendChild(
-    cell(d, {textAlign:'center',fontSize:'11px',fontWeight:'700',
-      color:dayColor(i)})));
-  const first = new Date(year, month, 1);
-  for (let i = 0; i < first.getDay(); i++) grid.appendChild(cell(null));
+  const head = week('auto');
+  head.style.borderTop = line;
+  '일월화수목금토'.split('').forEach((d, i) => head.appendChild(
+    h('div', {style:{textAlign:'center',fontSize:'11px',fontWeight:'700',
+      padding:'2px',borderRight:line,borderBottom:line,
+      color:dayColor(i)}}, d)));
+  box.appendChild(head);
+
   const today = new Date().toDateString();
   const last = new Date(year, month + 1, 0).getDate();
-  for (let n = 1; n <= last; n++) {
-    const d = new Date(year, month, n);
-    const within = d >= from && d < to;
-    const isToday = d.toDateString() === today;
-    const own = calls.filter(c => c.in.toDateString() === d.toDateString());
-    grid.appendChild(cell([
-      h('div', {style:{fontSize:'11px',textAlign:'center',
-        fontWeight: isToday ? '800' : '500',
-        color: dayColor(d.getDay()),
-        opacity: within ? '1' : '0.35'}}, String(n)),
-      own.map(koreaChip)
-    ], {minHeight: within || own.length ? '46px' : '20px',
-      background: isToday ? 'rgba(0,100,180,.10)' : 'transparent'}));
+  const stays = calls.map(c => [c, ...koreaStay(c)]);
+  for (let sun = 1 - new Date(year, month, 1).getDay(); sun <= last;
+    sun += 7) {
+    // Columns of this week that belong to the month
+    const c0 = Math.max(0, 1 - sun), c1 = Math.min(6, last - sun);
+    const start = new Date(year, month, sun + c0);
+    const end = new Date(year, month, sun + c1);
+    const col = d => c0 + Math.round((d - start) / 86400000);
+    const bars = stays.filter(([, a, z]) => a <= end && z >= start)
+      .map(([c, a, z]) => ({ c, left: a < start, right: z > end,
+        a: a < start ? c0 : col(a), z: z > end ? c1 : col(z) }))
+      .sort((x, y) => x.a - y.a || y.right - x.right || y.z - x.z
+        || x.c.in - y.c.in);
+    // Put each bar on the first line that is free on all its days
+    const lines = [];
+    bars.forEach(b => {
+      let n = lines.findIndex(end => end < b.a);
+      if (n < 0) n = lines.length;
+      lines[n] = b.z;
+      b.line = n;
+    });
+    const grid = week(
+      `18px ${'18px '.repeat(lines.length)}minmax(3px,1fr)`);
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(year, month, sun + i);
+      const mine = i >= c0 && i <= c1;
+      const isToday = mine && d.toDateString() === today;
+      grid.appendChild(h('div', {style:{gridColumn:String(i + 1),
+        gridRow:'1 / -1',borderRight:line,borderBottom:line,
+        minHeight: end >= from && start < to ? '46px' : '20px',
+        fontSize:'11px',textAlign:'center',paddingTop:'2px',
+        background: isToday ? 'rgba(0,100,180,.10)' : 'transparent'}},
+        mine ? h('span', {style:{fontWeight: isToday ? '800' : '500',
+          color:dayColor(i),opacity: d >= from && d < to ? '1' : '0.35'}},
+          String(d.getDate())) : null));
+    }
+    bars.forEach(b => {
+      const el = koreaChip(b.c, b.left, b.right);
+      el.style.gridColumn = `${b.a + 1} / ${b.z + 2}`;
+      el.style.gridRow = String(b.line + 2);
+      grid.appendChild(el);
+    });
+    box.appendChild(grid);
   }
-  return h('div', {style:{background:'var(--card)',borderRadius:'12px',
-    border:'1px solid var(--cardbr)',padding:'10px',marginBottom:'10px'}}, [
-    h('div', {style:{fontWeight:'800',fontSize:'14px',color:'var(--ink)',
-      marginBottom:'6px'}}, `${year}년 ${month + 1}월`), grid]);
+  return box;
 }
 
 function renderKoreaTab(container) {
@@ -2517,7 +2573,7 @@ function renderKoreaTab(container) {
   const all = koreaCalls(b, from, to);
   const fleet = state.koreaFleet || '전체';
   const calls = all.filter(c => fleet === '전체'
-    || isCharter(c.code) === (fleet === '용선'));
+    || koreaFleetOf(c.code) === fleet);
   const note = h('span', {style:{fontSize:'12px',fontWeight:'700',
     color:'var(--ink2)',minWidth:'32px'}});
   const inp = h('input', {type:'search', value: state.koreaQuery || '',
@@ -2541,7 +2597,7 @@ function renderKoreaTab(container) {
   const bad = b.terminals.filter(t => !t.ok).map(t => t.name);
   body.appendChild(h('div', {style:{fontSize:'11px',color:'var(--ink3)',
     lineHeight:'1.7'}}, [
-    h('div', null, '색 채움 접안 중 · 실선 입항신고·터미널 · 점선 ICC 예상'
+    h('div', null, '막대 접안~출항 · 색 채움 접안 중 · 실선 터미널·신고 · 점선 ICC 예상'
       + ' · 취소선 기항 취소'),
     bad.length ? h('div', {style:{color:'#d32f2f'}},
       '조회 실패: ' + bad.join(', ')) : null
@@ -6365,7 +6421,7 @@ function renderShipManagement(body) {
             const to = isCharter(s.code) ? '사선' : '용선';
             if (await showConfirm(`${s.code} 선박을 ${to}으로 바꾸시겠습니까?`))
               toggleCharter(s.code);
-          }}, isCharter(s.code) ? '용선' : '사선'),
+          }}, koreaFleetOf(s.code)),
           h('span', {style:{
             fontSize:'11px',fontWeight:'600',
             color:'#0064B4',background:'#e8f1fb',
