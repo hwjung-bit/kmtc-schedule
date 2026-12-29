@@ -45,4 +45,9 @@ jobs:
           JOB_STATUS: ${{ job.status }}
         run: |
           if [ "$JOB_STATUS" != "success" ]; then sleep 300; fi
-          gh workflow run berth.yml -R "$GITHUB_REPOSITORY"
+          for i in 1 2 3 4 5; do
+            gh workflow run berth.yml -R "$GITHUB_REPOSITORY" --ref master \
+              && exit 0
+            sleep 20
+          done
+          exit 1

@@ -79,4 +79,9 @@ jobs:
           JOB_STATUS: ${{ job.status }}
         run: |
           if [ "$JOB_STATUS" != "success" ]; then sleep 300; fi
-          gh workflow run sync.yml -R "$GITHUB_REPOSITORY" -f mode=loop
+          for i in 1 2 3 4 5; do
+            gh workflow run sync.yml -R "$GITHUB_REPOSITORY" --ref master -f mode=loop \
+              && exit 0
+            sleep 20
+          done
+          exit 1

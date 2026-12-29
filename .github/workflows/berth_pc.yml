@@ -43,9 +43,9 @@ jobs:
             if [ "$n" = "0" ]; then
               echo "$wf is not running, starting it"
               if [ "$wf" = "sync.yml" ]; then
-                gh workflow run "$wf" -R "$GITHUB_REPOSITORY" -f mode=loop
+                gh workflow run "$wf" -R "$GITHUB_REPOSITORY" --ref master -f mode=loop
               else
-                gh workflow run "$wf" -R "$GITHUB_REPOSITORY"
+                gh workflow run "$wf" -R "$GITHUB_REPOSITORY" --ref master
               fi
             fi
           done
