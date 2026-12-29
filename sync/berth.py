@@ -57,15 +57,15 @@ class Web:
         self.loose = ur.build_opener(jar, ur.HTTPSHandler(
             context=ssl._create_unverified_context()))
 
-    def get(self, url, data=None, headers=None):
+    def get(self, url, data=None, headers=None, timeout=20):
         h = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
         req = ur.Request(url, data=data, headers={**h, **(headers or {})})
         try:
-            raw = self.strict.open(req, timeout=20).read()
+            raw = self.strict.open(req, timeout=timeout).read()
         except urllib.error.URLError as e:
             if not isinstance(e.reason, ssl.SSLError):
                 raise
-            raw = self.loose.open(req, timeout=20).read()
+            raw = self.loose.open(req, timeout=timeout).read()
         try:
             return raw.decode()
         except UnicodeDecodeError:
@@ -314,6 +314,7 @@ def kpol():
 # departure but no berthing time, and plans can be a day or more off, so ETB
 # and ETD come from the terminal's own page whenever it lists the call.
 REPORT_URL = 'https://apis.data.go.kr/1192000/VsslEtrynd5/Info5'
+ROWS = 50
 KEY_FILE = Path(__file__).with_name('datago_key.txt')
 KO_NAMES = {
     '아카시아': 'ACACIA', '클로버': 'CLOVER', '달리아': 'DAHLIA',
@@ -355,13 +356,27 @@ def split_berth(code, text):
     return dock + {'MS5': '(BNCT)', 'MS6': '(BCT)'}.get(code, ''), berth
 
 
+def report_page(query):
+    """The portal drops many connections from abroad, so try repeatedly."""
+    for attempt in range(8):
+        try:
+            return Web().get(REPORT_URL + '?' + up.urlencode(query),
+                             timeout=10)
+        except urllib.error.HTTPError:
+            raise
+        except OSError:
+            if attempt == 7:
+                raise
+            time.sleep(1)
+
+
 def entry_reports(port):
     out = []
     for page_no in range(1, 31):
-        text = Web().get(REPORT_URL + '?' + up.urlencode(dict(
-            serviceKey=report_key(), pageNo=page_no, numOfRows=50,
+        text = report_page(dict(
+            serviceKey=report_key(), pageNo=page_no, numOfRows=ROWS,
             prtAgCd=REPORT_PORTS[port], deGb='I',
-            sde=f'{NOW - timedelta(days=4):%Y%m%d}', ede=f'{D2:%Y%m%d}')))
+            sde=f'{NOW - timedelta(days=4):%Y%m%d}', ede=f'{D2:%Y%m%d}'))
         root = ET.fromstring(text)
         items = [i for i in root.iter('item')
                  if i.find('vsslNm') is not None]
@@ -389,7 +404,7 @@ def entry_reports(port):
                      d_act=get(d, 'reqstSeNm') == '최종')
             c.update(eta=c['etb'], dock=dock, report=True)
             out.append(c)
-        if len(items) < 50:
+        if len(items) < ROWS:
             return out
     raise ValueError('입항신고 자료가 예상보다 많음')
 
