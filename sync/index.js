@@ -46,6 +46,7 @@ let failedFetches = 0;
 let callInterval = MIN_INTERVAL_MS;
 let peakInterval = MIN_INTERVAL_MS;
 let cleanCalls = 0;
+let beforeCall = null;
 
 // Back off the steady rate, not just this one call.
 function onRateLimited() {
@@ -93,6 +94,8 @@ function backoffMs(resp, attempt) {
  * treat that as "no schedule", or stale data gets deleted or skipped.
  */
 async function kmtcFetch(vesselCode, voyageNo) {
+  // Loop mode: let an overdue near-term sweep cut in before this call
+  if (beforeCall) await beforeCall();
   const url = `${KMTC_API}?vesselCode=${
     encodeURIComponent(vesselCode)
   }&voyageNo=${encodeURIComponent(voyageNo)}`;
@@ -592,6 +595,7 @@ async function syncSchedules(opts) {
     // Group by voyage
     const futureVoys = new Set();
     (futureRows || []).forEach(r => {
+      if (opts.skip && opts.skip.has(`${vc}:${r.voyage_no}`)) return;
       futureVoys.add(r.voyage_no);
     });
 
@@ -623,6 +627,7 @@ async function syncSchedules(opts) {
           `deleted but insert failed`);
       }
       refreshedVoys++;
+      if (opts.track) opts.track.add(`${vc}:${fvoy}`);
       updatedCount += frows.length;
     }
 
@@ -901,6 +906,102 @@ function sleep(ms) {
   return new Promise(r => setTimeout(r, ms));
 }
 
+// ── Continuous Loop ─────────────────────────────────────────────────────────
+
+// Measured 2026-12-29 from run logs: the gateway serves about five calls a
+// minute (107 voyages in 22.5 min with 88 retries; the daily sweep held the
+// same rate for five hours). Spacing calls to match avoids nearly all 429s,
+// and the budget of ~300 calls an hour is then spent by urgency:
+//   near  voyages calling within 5 days   every 15 min  (~40 calls)
+//   mid   the rest of the next 30 days    every 90 min  (~70 calls)
+//   deep  one vessel at a time, 180 days + discovery, about once a day
+// Deep work used to be one 5-hour run that hit the job timeout every day
+// and held up the frequent run meanwhile. Now it yields before every call.
+const LOOP_INTERVAL_MS = 12200;
+const NEAR_LOOP_DAYS = 5;
+const NEAR_EVERY_MS = 15 * 60000;
+const MID_EVERY_MS = 90 * 60000;
+const DEEP_EVERY_MS = 22 * 3600000;
+
+async function markDone(key) {
+  await sbUpsert('config', [{
+    key: 'sync:' + key, value: new Date().toISOString()
+  }], 'key');
+}
+
+async function runLoop(minutes) {
+  const deadline = Date.now() + minutes * 60000;
+  callInterval = LOOP_INTERVAL_MS;
+  const { data: cfg } = await sb
+    .from('config').select('key,value').like('key', 'sync:%');
+  const done = {};
+  (cfg || []).forEach(r => {
+    done[r.key.slice(5)] = Date.parse(r.value) || 0;
+  });
+  const age = k => Date.now() - (done[k] || 0);
+  const finish = async k => { done[k] = Date.now(); await markDone(k); };
+
+  let near = new Set();
+  let inNear = false;
+  class Deadline extends Error {}
+
+  const nearSweep = async () => {
+    inNear = true;
+    const startedAt = Date.now();
+    const seen = new Set();
+    try {
+      await syncSchedules({
+        discover: false, aheadDays: NEAR_LOOP_DAYS, track: seen });
+    } finally { inNear = false; }
+    near = seen;
+    await finish('near');
+    // Count the period from the start so the sweep's own length
+    // does not stretch it
+    done.near = startedAt;
+  };
+
+  beforeCall = async () => {
+    if (inNear) return;
+    if (Date.now() > deadline) throw new Deadline();
+    if (age('near') >= NEAR_EVERY_MS) await nearSweep();
+  };
+
+  try {
+    await nearSweep();
+    while (Date.now() < deadline) {
+      if (age('near') >= NEAR_EVERY_MS) { await nearSweep(); continue; }
+      if (age('mid') >= MID_EVERY_MS) {
+        await syncSchedules({
+          discover: false, aheadDays: 30, skip: new Set(near) });
+        await finish('mid');
+        continue;
+      }
+      const { data: ships } = await sb.from('ships').select('code');
+      const next = (ships || []).map(s => s.code)
+        .sort((a, b) => age('deep:' + b) - age('deep:' + a))[0];
+      if (next && age('deep:' + next) >= DEEP_EVERY_MS) {
+        await syncSchedules({
+          discover: true, siblings: true,
+          aheadDays: HORIZON_DAYS, vessels: next });
+        await finish('deep:' + next);
+        continue;
+      }
+      // Separate site (ekmtc.com), so it does not touch the gateway budget
+      if (age('routes') >= DEEP_EVERY_MS) {
+        await syncRoutes(sb, {});
+        await finish('routes');
+        continue;
+      }
+      await sleep(20000);
+    }
+  } catch (e) {
+    // Stopping mid-vessel is safe: each voyage is written on its own and
+    // the vessel stays due, so the next run picks it up again.
+    if (!(e instanceof Deadline)) throw e;
+  } finally { beforeCall = null; }
+  console.log('=== LOOP END ===');
+}
+
 // ── Entry Point ─────────────────────────────────────────────────────────────
 
 async function main() {
@@ -914,6 +1015,8 @@ async function main() {
     await syncRoutes(sb, {});
   } else if (mode === 'single' && vesselCode) {
     await fetchSingleVessel(vesselCode);
+  } else if (mode === 'loop') {
+    await runLoop(Number(process.env.LOOP_MINUTES) || 330);
   } else if (mode === 'daily') {
     // Once a day, refresh everything we hold, not just the near window.
     // The far tail used to wait for the twice-weekly long-range sweep, so

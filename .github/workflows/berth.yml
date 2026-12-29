@@ -1,0 +1,26 @@
+name: Korean Berth Sync
+
+# Reads Korean terminal sites every 10 minutes and stores the result in
+# config key 'berth_kr'. Independent of the KMTC gateway sync.
+on:
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: berth-sync
+  cancel-in-progress: false
+
+jobs:
+  berth:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Publish berth times
+        env:
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: python sync/berth.py --publish

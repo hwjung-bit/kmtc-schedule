@@ -173,7 +173,7 @@ input[type=date]{color-scheme:light}
   justify-content:space-between;gap:10px}
 .port-name{font-size:13px;color:var(--ink2)}
 [data-port-tip]{cursor:help}
-#port-tip{position:fixed;z-index:9999;display:none;
+#port-tip{white-space:pre-line;position:fixed;z-index:9999;display:none;
   pointer-events:none;max-width:calc(100vw - 16px);
   padding:6px 10px;border-radius:8px;
   background:#1f2a3d;color:#fff;
@@ -1161,6 +1161,9 @@ const state = {
   fleetTab: 'KMTC',
   dateFrom: '',
   dateTo: '',
+
+  // Korea tab: live berth times read from terminal sites
+  berth: null,
 
   // Dock tab
   dockQuery: '',
@@ -2217,6 +2220,7 @@ function renderApp(app) {
   switch (state.activeTab) {
     case 'overview': renderOverviewTab(content); break;
     case 'schedule': renderPortTab(content); break;
+    case 'korea': renderKoreaTab(content); break;
     case 'dock': renderDockTab(content); break;
     case 'settings': renderSettingsTab(content); break;
   }
@@ -2227,6 +2231,7 @@ function renderApp(app) {
   const tabs = [
     { id:'overview', icon:'\u{1F6A2}', label:'최근' },
     { id:'schedule', icon:'\u{1F50D}', label:'스케줄' },
+    { id:'korea', icon:'\u2693', label:'국내' },
     { id:'dock', icon:'\u{1F527}', label:'입거' },
     { id:'settings', icon:'\u2699\uFE0F', label:'설정' }
   ];
@@ -2238,6 +2243,7 @@ function renderApp(app) {
       onClick: () => {
         state.activeTab = t.id;
         render();
+        if (t.id === 'korea') refreshBerth();
       }
     }, [
       h('span', {className:'icon',
@@ -2252,6 +2258,173 @@ function renderApp(app) {
   });
   main.appendChild(bar);
   app.appendChild(main);
+}
+
+/* ==================================================
+   KOREA TAB — live berth times from terminal sites
+   Filled by sync/berth.py via config key 'berth_kr'.
+   Separate from the ICC (KMTC API) schedule, which it never changes.
+================================================== */
+function parseBerth(v) {
+  try { return v ? JSON.parse(v) : null; } catch (e) { return null; }
+}
+
+async function refreshBerth() {
+  const { data } = await sb.from('config')
+    .select('value').eq('key', 'berth_kr').maybeSingle();
+  const next = parseBerth(data && data.value);
+  if (!next || (state.berth && state.berth.at === next.at)) return;
+  state.berth = next;
+  if (state.activeTab === 'korea') render();
+}
+setInterval(() => {
+  if (state.loggedIn && state.activeTab === 'korea'
+    && !document.hidden) refreshBerth();
+}, 120000);
+
+function fmtDay(d) {
+  if (!d || isNaN(d)) return '-';
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getMonth() + 1}/${p(d.getDate())}`
+    + `(${'일월화수목금토'[d.getDay()]}) `
+    + `${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+const KR_CAL_DAYS = 20;
+const KR_CODES = {'부산':'PUS','인천':'INC','광양':'KAN','울산':'USN','포항':'KPO'};
+const KR_COLORS = {PUS:'#0064B4',INC:'#2e7d32',KAN:'#c25700',
+  USN:'#7b1fa2',KPO:'#00838f',PTK:'#5d4037',DSN:'#5d4037'};
+
+// Terminal rows first. Calls no terminal has posted yet (or whose terminal
+// cannot be read) are filled from the ICC plan and marked as such.
+function koreaCalls(b, from, to) {
+  const DAY = 86400000;
+  const live = b.rows.map(r => ({
+    code: r.code, port: KR_CODES[r.port], in: parseDate(r.etb),
+    out: parseDate(r.etd), dock: r.term, berth: r.berth, state: r.state,
+    failedAt: (b.terminals.find(t => t.name === r.term && !t.ok) || {}).at
+  }));
+  const free = new Set(live);
+  const plan = [];
+  Object.entries(state.schedules).forEach(([code, rows]) => {
+    (rows || []).forEach(r => {
+      const port = PORT_CONSOLIDATE[r.port_code] || r.port_code;
+      const etb = parseDate(r.etb), etd = parseDate(r.etd);
+      // A stay of a few minutes is KMTC's marker for a skipped call
+      if (!KR_COLORS[port] || !etb || !etd || etd - etb < 3600000) return;
+      plan.push({ code, port, in: etb, out: etd, dock: r.terminal || '미정',
+        berth: '', state: '예상', icc: true });
+    });
+  });
+  plan.sort((x, y) => x.in - y.in);
+  const extra = plan.filter(p => {
+    const hit = [...free].filter(l => l.code === p.code
+      && l.port === p.port && Math.abs(l.in - p.in) <= 4 * DAY)
+      .sort((x, y) => Math.abs(x.in - p.in) - Math.abs(y.in - p.in))[0];
+    if (hit) free.delete(hit);
+    return !hit;
+  });
+  return [...live, ...extra]
+    .filter(c => c.in < to && (c.in >= from || c.out > new Date())
+      && !isHiddenShip(c.code))
+    .sort((x, y) => x.in - y.in);
+}
+
+function koreaChip(c) {
+  const ship = state.ships.find(s => s.code === c.code) || {};
+  const color = KR_COLORS[c.port];
+  const berthed = c.state === '접안 중';
+  const skip = c.state.startsWith('기항 취소');
+  const tip = [
+    `${c.code} ${ship.name || ''}`.trim(),
+    `접안 ${fmtDay(c.in)}`, `출항 ${fmtDay(c.out)}`,
+    `부두 ${c.dock}`, `정박지(선석) ${c.berth || '미정'}`,
+    c.icc ? 'ICC 예상 (터미널 미확인)' : c.state,
+    c.failedAt ? `터미널 조회 실패, ${fmtShort(parseDate(c.failedAt))} 값` : ''
+  ].filter(Boolean).join('\n');
+  return h('div', {'data-port-tip': tip, style:{
+    fontSize:'9.5px',fontWeight:'700',fontFamily:'Inter',
+    letterSpacing:'-0.3px',lineHeight:'1.5',marginTop:'2px',
+    padding:'0 1px',borderRadius:'4px',textAlign:'center',
+    whiteSpace:'nowrap',overflow:'hidden',
+    border:`1px ${c.icc ? 'dashed' : 'solid'} ${color}`,
+    background: berthed ? color : 'transparent',
+    color: berthed ? '#fff' : color,
+    opacity: skip ? '0.45' : '1',
+    textDecoration: skip ? 'line-through' : 'none'
+  }}, `${c.code}(${c.port})`);
+}
+
+function koreaMonth(year, month, calls, from, to) {
+  const grid = h('div', {style:{display:'grid',
+    gridTemplateColumns:'repeat(7,minmax(0,1fr))',
+    borderTop:'1px solid var(--cardbr)',
+    borderLeft:'1px solid var(--cardbr)'}});
+  const cell = (kids, extra) => h('div', {style:Object.assign({
+    borderRight:'1px solid var(--cardbr)',padding:'2px',
+    borderBottom:'1px solid var(--cardbr)'}, extra)}, kids);
+  const dayColor = d => d === 0 ? '#d32f2f' : d === 6 ? '#0064B4'
+    : 'var(--ink2)';
+  '일월화수목금토'.split('').forEach((d, i) => grid.appendChild(
+    cell(d, {textAlign:'center',fontSize:'11px',fontWeight:'700',
+      color:dayColor(i)})));
+  const first = new Date(year, month, 1);
+  for (let i = 0; i < first.getDay(); i++) grid.appendChild(cell(null));
+  const today = new Date().toDateString();
+  const last = new Date(year, month + 1, 0).getDate();
+  for (let n = 1; n <= last; n++) {
+    const d = new Date(year, month, n);
+    const within = d >= from && d < to;
+    const isToday = d.toDateString() === today;
+    const own = calls.filter(c => c.in.toDateString() === d.toDateString());
+    grid.appendChild(cell([
+      h('div', {style:{fontSize:'11px',textAlign:'center',
+        fontWeight: isToday ? '800' : '500',
+        color: dayColor(d.getDay()),
+        opacity: within ? '1' : '0.35'}}, String(n)),
+      own.map(koreaChip)
+    ], {minHeight: within || own.length ? '46px' : '20px',
+      background: isToday ? 'rgba(0,100,180,.10)' : 'transparent'}));
+  }
+  return h('div', {style:{background:'var(--card)',borderRadius:'12px',
+    border:'1px solid var(--cardbr)',padding:'10px',marginBottom:'10px'}}, [
+    h('div', {style:{fontWeight:'800',fontSize:'14px',color:'var(--ink)',
+      marginBottom:'6px'}}, `${year}년 ${month + 1}월`), grid]);
+}
+
+function renderKoreaTab(container) {
+  const b = state.berth;
+  const stale = b && Date.now() - parseDate(b.at) > 40 * 60000;
+  container.appendChild(h('div', {className:'tab-header'}, [
+    h('div', {style:{fontWeight:'800',fontSize:'18px'}},
+      '실시간 국내 입항 예정 (최근 20일)'),
+    h('div', {style:{marginTop:'4px',fontSize:'11.5px',
+      color: stale ? '#ffb4a8' : '#a9c8ee'}},
+      b ? '터미널 조회 ' + fmtShort(parseDate(b.at))
+        + (stale ? ' · 갱신 지연' : '') : '터미널 조회 자료 없음')
+  ]));
+  const body = h('div', {style:{padding:'10px 16px 20px'}});
+  container.appendChild(body);
+  if (!b) return;
+
+  const now = new Date();
+  const from = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const to = new Date(from.getFullYear(), from.getMonth(),
+    from.getDate() + KR_CAL_DAYS);
+  const calls = koreaCalls(b, from, to);
+  for (let i = 0; i < 2; i++) {
+    const m = new Date(now.getFullYear(), now.getMonth() + i, 1);
+    body.appendChild(koreaMonth(m.getFullYear(), m.getMonth(),
+      calls, from, to));
+  }
+  const bad = b.terminals.filter(t => !t.ok).map(t => t.name);
+  body.appendChild(h('div', {style:{fontSize:'11px',color:'var(--ink3)',
+    lineHeight:'1.7'}}, [
+    h('div', null, '색 채움 접안 중 · 실선 터미널 확인 · 점선 ICC 예상'
+      + ' · 취소선 기항 취소'),
+    bad.length ? h('div', {style:{color:'#d32f2f'}},
+      '조회 실패: ' + bad.join(', ')) : null
+  ]));
 }
 
 /* ==================================================
@@ -6467,6 +6640,7 @@ async function initAppData() {
     ]);
     state.favorites = favs;
     state.routes = routes;
+    state.berth = parseBerth(config.berth_kr);
     if (config.last_update) {
       state.lastUpdate = config.last_update;
     } else {
