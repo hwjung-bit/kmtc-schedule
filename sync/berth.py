@@ -4,6 +4,10 @@ Usage: python berth.py [--open] [vessel codes...]
 Only reads the schedule app's DB, for comparison. With --publish (used by the
 app's GitHub Action) it stores the result in config key 'berth_kr' and never
 touches the schedule tables.
+
+The GitHub server often cannot reach the public data portal and is refused by
+JUCT, so an office PC reads those with --relay and hands them to the
+'Berth PC Relay' workflow, which stores them (--store) in config 'berth_pc'.
 """
 import concurrent.futures as cf
 import html
@@ -12,6 +16,7 @@ import json
 import os
 import re
 import ssl
+import subprocess
 import sys
 import threading
 import time
@@ -485,21 +490,23 @@ def app_calls():
     return rows
 
 
-def collect(skip=()):
+def collect(relay=None):
+    """relay: PC results by source, used instead of asking the site."""
     ships = {norm(s['name']): s['code'] for s in db('ships',
                                                     select='code,name')}
     with cf.ThreadPoolExecutor(8) as ex:
         plan = ex.submit(app_calls)
-        jobs = [(p, t, ex.submit(f)) for p, t, f in SITES + report_sites()
-                if t not in skip]
+        jobs = [(p, t, ex.submit(from_relay(relay, t, f)))
+                for p, t, f in SITES + report_sites()]
     plan, calls, status, seen = plan.result(), [], [], set()
     for port, term, job in jobs:
         try:
             rows = job.result()
             status.append((term, len(rows), ''))
         except Exception as e:
-            status.append((term, 0, f'{type(e).__name__}: {e}'[:90]))
-            continue
+            # Last PC result, still flagged as failed, beats losing the ETAs
+            rows = relay_rows((relay or {}).get(term))
+            status.append((term, len(rows), f'{type(e).__name__}: {e}'[:90]))
         for c in rows:
             code = ships.get(norm(c['name']))
             key = (code, term, c['etb'])
@@ -620,7 +627,8 @@ def payload(calls, status, old):
         return (a['code'], a['port']) == (b['code'], b['port']) \
             and abs(ta - tb) <= timedelta(days=3)
 
-    failed = {t for t, _, err in status if err}
+    # Sources whose PC result was reused above already have their rows
+    failed = {t for t, n, err in status if err and not n}
     for r in old.get('rows', []):
         if r['term'] not in failed:
             continue
@@ -635,26 +643,108 @@ def payload(calls, status, old):
     return dict(at=at, terminals=terms, rows=rows)
 
 
-# Refuses connections from the GitHub server; port-entry reports cover it
-SERVER_SKIP = ('정일 JUCT',)
+# Refuses connections from the GitHub server, so only the PC may read it
+PC_ONLY = '정일 JUCT'
+RELAY_MAX_AGE = timedelta(minutes=35)
+RELAY_WORKFLOW = 'berth_pc.yml'
+RELAY_REPO = 'hwjung-bit/kmtc-schedule'
+RELAY_LOG = Path(__file__).with_name('relay_last.txt')
 
 
-def publish():
-    set_now()
-    calls, status, _ = collect(SERVER_SKIP)
-    if all(err for _, _, err in status):
-        raise RuntimeError('every terminal failed')
-    old = db('config', select='value', key='eq.berth_kr')
-    data = payload(calls, status, json.loads(old[0]['value'])
-                   if old else {})
+def relay_rows(got):
+    return [{**r, **{k: when((r.get(k) or '').replace('T', ' '))
+                     for k in ('etb', 'etd', 'eta')}}
+            for r in (got or {}).get('rows', [])]
+
+
+def from_relay(relay, term, fetch):
+    """Recent PC result if there is one, otherwise the site itself."""
+    if relay is None:
+        return fetch
+    got = relay.get(term)
+    if got and NOW - when(got['at'].replace('T', ' ')) <= RELAY_MAX_AGE:
+        return lambda: relay_rows(got)
+    if term == PC_ONLY:
+        def fetch():
+            raise RuntimeError('PC 조회값 없음')
+    return fetch
+
+
+def config_value(key):
+    rows = db('config', select='value', key='eq.' + key)
+    return json.loads(rows[0]['value']) if rows else {}
+
+
+def save_config(name, data):
     key = os.environ['SUPABASE_KEY'].strip()
     Web().get(DB + 'config?on_conflict=key', json.dumps(
-        [dict(key='berth_kr', value=json.dumps(data, ensure_ascii=False))]
+        [dict(key=name, value=json.dumps(data, ensure_ascii=False))]
     ).encode(), {'apikey': key, 'Authorization': 'Bearer ' + key,
                  'Content-Type': 'application/json',
                  # Supabase rejects secret keys sent with a browser agent
                  'User-Agent': 'kmtc-berth-sync',
                  'Prefer': 'resolution=merge-duplicates'})
+
+
+def relay():
+    """PC side: read what the server cannot and hand it to GitHub."""
+    set_now()
+    names = {norm(s['name']) for s in db('ships', select='name')}
+    sites = [(t, f) for _, t, f in SITES + report_sites()
+             if t == PC_ONLY or t.startswith('입항신고')]
+    out, bad = {}, []
+    with cf.ThreadPoolExecutor(4) as ex:
+        for term, job in [(t, ex.submit(f)) for t, f in sites]:
+            try:
+                rows = [r for r in job.result() if norm(r['name']) in names]
+            except Exception as e:
+                bad.append(f'{term}: {type(e).__name__}')
+                continue
+            out[term] = dict(at=iso(NOW), rows=[
+                {k: iso(v) if isinstance(v, datetime) else v
+                 for k, v in r.items()} for r in rows])
+    note = (f'{NOW:%Y-%m-%d %H:%M} 성공 {len(out)}/{len(sites)}, 기항 '
+            f"{sum(len(v['rows']) for v in out.values())}건"
+            + (f' / 실패 {bad}' if bad else ''))
+    code = 1
+    if out:
+        # stdin, because a Windows command line is limited to 32k characters
+        run = subprocess.run(
+            ['gh', 'workflow', 'run', RELAY_WORKFLOW, '-R', RELAY_REPO,
+             '--json'], input=json.dumps(
+                 {'data': json.dumps(out, ensure_ascii=False)}).encode(),
+            capture_output=True, timeout=60,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        code = run.returncode
+        note += ' / 전달 ' + ('완료' if not code else '실패: '
+                            + run.stderr.decode('utf-8', 'replace')[:200])
+    RELAY_LOG.write_text(note + '\n', encoding='utf-8')
+    print(note)
+    return code
+
+
+def store_relay():
+    """GitHub side: a source the PC failed to read keeps its last result."""
+    new = json.loads(os.environ['BERTH_PC'])
+    known = {PC_ONLY, *(f'입항신고 {p}' for p in REPORT_PORTS)}
+    if not new or not set(new) <= known:
+        raise ValueError('unexpected sources')
+    save_config('berth_pc', {**config_value('berth_pc'), **new})
+    print('stored', {t: len(v['rows']) for t, v in new.items()})
+
+
+def publish():
+    set_now()
+    try:
+        relayed = config_value('berth_pc')
+    except Exception as e:
+        print('relay unreadable:', repr(e)[:200])
+        relayed = {}
+    calls, status, _ = collect(relayed)
+    if all(err for _, _, err in status):
+        raise RuntimeError('every terminal failed')
+    data = payload(calls, status, config_value('berth_kr'))
+    save_config('berth_kr', data)
     print(data['at'], len(data['rows']), 'calls; failed:',
           [f'{t}: {e}' for t, _, e in status if e])
 
@@ -676,6 +766,10 @@ def main():
     sys.stdout.reconfigure(encoding='utf-8')
     if '--publish' in sys.argv:
         return publish_loop(float(os.environ.get('LOOP_MINUTES', 330)))
+    if '--relay' in sys.argv:
+        return relay()
+    if '--store' in sys.argv:
+        return store_relay()
     want = {a.upper() for a in sys.argv[1:] if not a.startswith('--')}
     calls, status, lone = collect()
     OUT.write_text(page(calls, status, lone), encoding='utf-8')
@@ -690,10 +784,9 @@ def main():
         f'{t} {n}' + (f' 실패({m})' if m else '') for t, n, m in status))
     print('미지원:', MISSING)
     if '--open' in sys.argv:
-        import subprocess
         subprocess.Popen(['cmd', '/c', 'start', '', 'chrome',
                           '--profile-directory=Profile 6', OUT.as_uri()])
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

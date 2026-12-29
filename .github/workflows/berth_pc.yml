@@ -1,0 +1,31 @@
+name: Berth PC Relay
+
+# Started every 10 minutes by the office PC with port-entry reports and JUCT,
+# which the GitHub server cannot read reliably. Stored in config 'berth_pc'
+# and picked up by the next Korean Berth Sync round.
+on:
+  workflow_dispatch:
+    inputs:
+      data:
+        description: JSON made by berth.py --relay
+        required: true
+        type: string
+
+concurrency:
+  group: berth-pc
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  store:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Store PC results
+        env:
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          BERTH_PC: ${{ inputs.data }}
+        run: python3 sync/berth.py --store

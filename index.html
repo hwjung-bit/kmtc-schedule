@@ -2378,6 +2378,57 @@ function koreaCalls(b, from, to) {
     .sort((x, y) => x.in - y.in);
 }
 
+// Chartered ships are listed in config 'ship_charter'; all others are owned
+const CHARTER_DEFAULT = ['KDL', 'KYH', 'WCN'];
+
+function parseCharter(v) {
+  try {
+    const list = JSON.parse(v);
+    return Array.isArray(list) ? list : CHARTER_DEFAULT;
+  } catch (e) { return CHARTER_DEFAULT; }
+}
+
+function isCharter(code) {
+  return (state.charter || CHARTER_DEFAULT).includes(code);
+}
+
+async function toggleCharter(code) {
+  const to = !isCharter(code);
+  // Start from the stored list so another user's change is not lost
+  const { data, error: readError } = await sb.from('config')
+    .select('value').eq('key', 'ship_charter').maybeSingle();
+  const list = parseCharter(data && data.value).filter(c => c !== code);
+  if (to) list.push(code);
+  const { error } = readError ? { error: readError }
+    : await sb.from('config').upsert({
+      key: 'ship_charter', value: JSON.stringify(list.sort())
+    });
+  if (error) {
+    showToast('저장 실패: ' + error.message);
+    return;
+  }
+  state.charter = list;
+  showToast(`${code} ${to ? '용선' : '사선'}으로 변경됨`);
+  render();
+}
+
+function koreaFleetButtons(calls) {
+  const now = state.koreaFleet || '전체';
+  const count = {'전체': calls.length,
+    '용선': calls.filter(c => isCharter(c.code)).length};
+  count['사선'] = count['전체'] - count['용선'];
+  return h('div', {style:{display:'flex',gap:'6px',marginBottom:'10px'}},
+    ['전체', '사선', '용선'].map(name => h('button', {
+      'data-kr-fleet': name, style:{
+        flex:'1',padding:'8px 0',borderRadius:'10px',cursor:'pointer',
+        fontSize:'13px',fontWeight:'700',border:'1px solid '
+          + (now === name ? '#0064B4' : 'var(--cardbr)'),
+        background: now === name ? '#0064B4' : 'var(--card)',
+        color: now === name ? '#fff' : 'var(--ink2)'
+      }, onClick: () => { state.koreaFleet = name; render(); }
+    }, `${name} ${count[name]}`)));
+}
+
 function koreaChip(c) {
   const ship = state.ships.find(s => s.code === c.code) || {};
   const color = KR_COLORS[c.port];
@@ -2463,7 +2514,10 @@ function renderKoreaTab(container) {
   const from = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const to = new Date(from.getFullYear(), from.getMonth(),
     from.getDate() + KR_CAL_DAYS);
-  const calls = koreaCalls(b, from, to);
+  const all = koreaCalls(b, from, to);
+  const fleet = state.koreaFleet || '전체';
+  const calls = all.filter(c => fleet === '전체'
+    || isCharter(c.code) === (fleet === '용선'));
   const note = h('span', {style:{fontSize:'12px',fontWeight:'700',
     color:'var(--ink2)',minWidth:'32px'}});
   const inp = h('input', {type:'search', value: state.koreaQuery || '',
@@ -2477,6 +2531,7 @@ function renderKoreaTab(container) {
   });
   body.appendChild(h('div', {style:{display:'flex',alignItems:'center',
     gap:'8px',marginBottom:'10px'}}, [inp, note]));
+  body.appendChild(koreaFleetButtons(all));
   for (let i = 0; i < 2; i++) {
     const m = new Date(now.getFullYear(), now.getMonth() + i, 1);
     body.appendChild(koreaMonth(m.getFullYear(), m.getMonth(),
@@ -6300,6 +6355,17 @@ function renderShipManagement(body) {
         ]),
         h('div', {style:{display:'flex',gap:'6px',
           flex:'0 0 auto',alignItems:'center'}}, [
+          h('span', {'data-charter': s.code, style:{
+            fontSize:'11px',fontWeight:'600',
+            color: isCharter(s.code) ? '#c25700' : '#2e7d32',
+            background: isCharter(s.code) ? '#fff1e3' : '#e8f5e9',
+            padding:'5px 9px',borderRadius:'8px',
+            cursor:'pointer'
+          }, onClick: async () => {
+            const to = isCharter(s.code) ? '사선' : '용선';
+            if (await showConfirm(`${s.code} 선박을 ${to}으로 바꾸시겠습니까?`))
+              toggleCharter(s.code);
+          }}, isCharter(s.code) ? '용선' : '사선'),
           h('span', {style:{
             fontSize:'11px',fontWeight:'600',
             color:'#0064B4',background:'#e8f1fb',
@@ -6707,6 +6773,7 @@ async function initAppData() {
     state.favorites = favs;
     state.routes = routes;
     state.berth = parseBerth(config.berth_kr);
+    state.charter = parseCharter(config.ship_charter);
     if (config.last_update) {
       state.lastUpdate = config.last_update;
     } else {
