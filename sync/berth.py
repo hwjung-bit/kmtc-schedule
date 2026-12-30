@@ -8,6 +8,8 @@ touches the schedule tables.
 The GitHub server often cannot reach the public data portal and is refused by
 JUCT, so an office PC reads those with --relay and hands them to the
 'Berth PC Relay' workflow, which stores them (--store) in config 'berth_pc'.
+The PC also reads every terminal once an hour as a backup, used only while
+the GitHub server cannot reach that terminal.
 """
 import concurrent.futures as cf
 import html
@@ -463,6 +465,19 @@ SITES = [
 MISSING = '없음 (BNCT·BCT는 입항신고 기준, 입항 전에는 ETB 없음)'
 
 
+def patient(fetch):
+    """One more try after a dropped or timed-out connection."""
+    def run():
+        try:
+            return fetch()
+        except urllib.error.HTTPError:
+            raise
+        except OSError:
+            time.sleep(3)
+            return fetch()
+    return run
+
+
 def norm(s):
     return re.sub(r'[^A-Z0-9]', '', s.upper())
 
@@ -490,23 +505,31 @@ def app_calls():
     return rows
 
 
-def collect(relay=None):
-    """relay: PC results by source, used instead of asking the site."""
+def collect(relay=None, backup=None, old=None):
+    """relay: PC results by source, used instead of asking the site.
+    backup: PC results used only when the site fails and they are newer than
+    the last good values in old. One that is used is copied into relay."""
     ships = {norm(s['name']): s['code'] for s in db('ships',
                                                     select='code,name')}
     with cf.ThreadPoolExecutor(8) as ex:
         plan = ex.submit(app_calls)
         jobs = [(p, t, ex.submit(from_relay(relay, t, f, ships)))
-                for p, t, f in SITES + report_sites()]
+                for p, t, f in [(p, t, patient(f)) for p, t, f in SITES]
+                + report_sites()]
     plan, calls, status, seen = plan.result(), [], [], set()
     for port, term, job in jobs:
+        err = ''
         try:
             rows = job.result()
-            status.append((term, len(rows), ''))
         except Exception as e:
+            err = f'{type(e).__name__}: {e}'[:90]
+            got = spare(backup, term, old)
+            if got:
+                print(f'{term}: PC value of {got["at"][11:16]} used ({err})')
+                relay[term], err = got, ''
             # Last PC result, still flagged as failed, beats losing the ETAs
             rows = relay_rows((relay or {}).get(term))
-            status.append((term, len(rows), f'{type(e).__name__}: {e}'[:90]))
+        status.append((term, len(rows), err))
         for c in rows:
             code = ships.get(norm(c['name']))
             key = (code, term, c['etb'])
@@ -690,6 +713,20 @@ def from_relay(relay, term, fetch, names):
     return hourly
 
 
+def is_backup(term):
+    return term != PC_ONLY and not term.startswith('입항신고')
+
+
+def spare(backup, term, old):
+    """PC result for a failed terminal, if recent and the newest we have."""
+    got = (backup or {}).get(term)
+    if not got or NOW - when(got['at'].replace('T', ' ')) > RELAY_MAX_AGE:
+        return None
+    last = next((t['at'] for t in (old or {}).get('terminals', [])
+                 if t['name'] == term), None)
+    return got if not last or got['at'] >= last else None
+
+
 def config_value(key):
     rows = db('config', select='value', key='eq.' + key)
     return json.loads(rows[0]['value']) if rows else {}
@@ -710,10 +747,10 @@ def relay():
     """PC side: read what the server cannot and hand it to GitHub."""
     set_now()
     names = {norm(s['name']) for s in db('ships', select='name')}
-    sites = [(t, f) for _, t, f in SITES + report_sites()
-             if t == PC_ONLY or t.startswith('입항신고')]
+    sites = [(t, patient(f)) for _, t, f in SITES] + [
+        (t, f) for _, t, f in report_sites()]
     out, bad = {}, []
-    with cf.ThreadPoolExecutor(4) as ex:
+    with cf.ThreadPoolExecutor(8) as ex:
         for term, job in [(t, ex.submit(f)) for t, f in sites]:
             try:
                 out[term] = pack(job.result(), names)
@@ -742,7 +779,8 @@ def relay():
 def store_relay():
     """GitHub side: a source the PC failed to read keeps its last result."""
     new = json.loads(os.environ['BERTH_PC'])
-    known = {PC_ONLY, *(f'입항신고 {p}' for p in REPORT_PORTS)}
+    known = {t for _, t, _ in SITES} | {
+        f'입항신고 {p}' for p in REPORT_PORTS}
     if not new or not set(new) <= known:
         raise ValueError('unexpected sources')
     save_config('berth_pc', {**config_value('berth_pc'), **new})
@@ -756,13 +794,17 @@ def publish():
     except Exception as e:
         print('relay unreadable:', repr(e)[:200])
         relayed = {}
+    backup = {t: v for t, v in relayed.items() if is_backup(t)}
+    relayed = {t: v for t, v in relayed.items() if not is_backup(t)}
     before = json.dumps(relayed)
-    calls, status, _ = collect(relayed)
-    if json.dumps(relayed) != before:
-        save_config('berth_pc', relayed)
+    old = config_value('berth_kr')
+    calls, status, _ = collect(relayed, backup, old)
+    own = {t: v for t, v in relayed.items() if not is_backup(t)}
+    if json.dumps(own) != before:
+        save_config('berth_pc', {**backup, **own})
     if all(err for _, _, err in status):
         raise RuntimeError('every terminal failed')
-    data = payload(calls, status, config_value('berth_kr'), relayed)
+    data = payload(calls, status, old, relayed)
     save_config('berth_kr', data)
     print(data['at'], len(data['rows']), 'calls; failed:',
           [f'{t}: {e}' for t, _, e in status if e])

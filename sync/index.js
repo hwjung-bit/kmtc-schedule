@@ -120,6 +120,13 @@ async function kmtcFetch(vesselCode, voyageNo) {
         await sleep(backoffMs(resp, attempt));
         continue;
       }
+      // Gateway hiccup (502/504 and the like): worth another try
+      if (resp.status >= 500 && attempt < 2) {
+        console.error(`HTTP ${resp.status} ` +
+          `${vesselCode}/${voyageNo}, retrying`);
+        await sleep(5000 * (attempt + 1));
+        continue;
+      }
       if (!resp.ok) {
         failedFetches++;
         console.error(`HTTP ${resp.status} ` +

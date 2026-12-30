@@ -2714,13 +2714,17 @@ function renderKoreaTab(container) {
   body.appendChild(koreaFleetButtons(all));
   body.appendChild(koreaCalendar(calls, from, to));
   markKorea(body, note);
-  const bad = b.terminals.filter(t => !t.ok).map(t => t.name);
+  // One missed round is harmless: report only values over an hour old
+  const bad = b.terminals.filter(t => !t.ok
+    && !(Date.now() - new Date(t.at || 0) < 3600000))
+    .map(t => t.name + (t.at ? ' (' + t.at.slice(5, 16)
+      .replace('-', '/').replace('T', ' ') + ' 값 표시)' : ''));
   body.appendChild(h('div', {style:{fontSize:'13px',color:'var(--ink3)',
     lineHeight:'1.7'}}, [
     h('div', null, '막대 접안~출항 · 색 채움 접안 중 · 실선 터미널·신고 · 점선 ICC 예상(회사 API)'
       + ' · 취소선 기항 취소'),
     bad.length ? h('div', {style:{color:'#d32f2f'}},
-      '조회 실패: ' + bad.join(', ')) : null
+      '조회 지연: ' + bad.join(', ')) : null
   ]));
 }
 

@@ -1,7 +1,8 @@
 name: Berth PC Relay
 
 # Started every hour by the office PC with port-entry reports and JUCT,
-# which the GitHub server cannot read reliably. Stored in config 'berth_pc'
+# which the GitHub server cannot read reliably, plus every terminal as a
+# backup for when the server cannot reach one. Stored in config 'berth_pc'
 # and picked up by the next Korean Berth Sync round.
 on:
   workflow_dispatch:
